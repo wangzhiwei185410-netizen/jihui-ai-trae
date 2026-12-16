@@ -499,6 +499,62 @@ function run(job,att){
   function prog(st,pct,msg){post({type:'progress',jobId:jid,attempt:att,status:st,percent:pct||0,message:msg||''});}
   return new Promise(function(resolve,reject){
     if(!tk){var e0=new Error('极绘AI 未登录或登录已失效，请先在主界面登录');e0.code='NO_AUTH';return reject(e0);}
+    var kind=String(job.kind||'generate');
+    /* 谈单库：列出项目（等价谈单库首页 GET /api/skeleton/present-library） */
+    if(kind==='present_list'){
+      api('/api/skeleton/present-library?page=1&pageSize=50',{}).then(function(r){
+        var d=r&&r.data||{};
+        var ps=Array.isArray(d.projects)?d.projects:[];
+        var lg=Array.isArray(d.legacy)?d.legacy:[];
+        resolve({data:{
+          total:typeof d.total==='number'?d.total:ps.length,
+          projects:ps.map(function(p){return {project_id:p.projectId,name:p.name,plan_set_key:p.planSetKey,version_count:p.versionCount,space_count:p.spaceCount,latest_at:p.latestAt,status:p.status};}),
+          legacy:lg.map(function(p){return {plan_set_key:p.planSetKey,version_count:p.versionCount,latest_at:p.latestAt,legacy:true};})
+        }});
+      },function(e){reject(e);});
+      return;
+    }
+    /* 谈单库：开始讲解（等价点击项目卡「开始讲解」：申请一次性票据 → 新窗口打开 /present 全屏演示） */
+    if(kind==='present_start'){
+      var pProjectId=String(job.project_id||'').trim();
+      var pPlanSetKey=String(job.plan_set_key||'').trim();
+      var pSpaceId=String(job.space_id||'').trim();
+      if(!pProjectId&&!pPlanSetKey){return reject(new Error('缺少 project_id 或 plan_set_key'));}
+      var targetP;
+      if(!pPlanSetKey&&pProjectId){
+        targetP=api('/api/skeleton/present-library?page=1&pageSize=200',{}).then(function(r){
+          var d=r&&r.data||{};
+          var ps=Array.isArray(d.projects)?d.projects:[];
+          for(var pi=0;pi<ps.length;pi++){
+            if(ps[pi].projectId===pProjectId)return {projectId:pProjectId,planSetKey:ps[pi].planSetKey,name:ps[pi].name||''};
+          }
+          throw new Error('谈单库中未找到该项目（project_id='+pProjectId+'），请重新调用 list_present_projects 确认');
+        });
+      }else{
+        targetP=Promise.resolve({projectId:pProjectId,planSetKey:pPlanSetKey,name:''});
+      }
+      var win=null;
+      try{win=window.open('about:blank','_blank');}catch(e0){win=null;}
+      if(win){try{win.sessionStorage.removeItem('jihui_refresh_token');}catch(e1){}}
+      targetP.then(function(t){
+        prog('opening',40,'正在打开谈单演示…');
+        if(!pSpaceId){
+          try{var lastRaw=localStorage.getItem('jh_present_last_'+t.planSetKey);if(lastRaw){var lastObj=JSON.parse(lastRaw);if(lastObj&&typeof lastObj.s==='string')pSpaceId=lastObj.s;}}catch(e2){}
+        }
+        function buildQ(){var q='set='+encodeURIComponent(t.planSetKey);if(t.projectId)q+='&project='+encodeURIComponent(t.projectId);if(pSpaceId)q+='&space='+encodeURIComponent(pSpaceId);return q;}
+        return api('/api/skeleton-editor/ticket',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(function(tr){
+          var ticket=tr&&tr.data&&tr.data.ticket;
+          if(!ticket)throw new Error('演示凭证签发失败，请稍后重试');
+          var url=location.origin+'/present?'+buildQ()+'#ticket='+encodeURIComponent(ticket);
+          if(win){
+            try{win.location.replace(url);return {mode:'new_window',project_id:t.projectId||null,plan_set_key:t.planSetKey,name:t.name||null};}catch(e3){}
+          }
+          try{location.assign(location.origin+'/present?'+buildQ());}catch(e4){}
+          return {mode:'same_tab',project_id:t.projectId||null,plan_set_key:t.planSetKey,name:t.name||null};
+        });
+      }).then(function(res){resolve({data:res});},function(e5){try{if(win&&!win.closed)win.close();}catch(e6){}reject(e5);});
+      return;
+    }
     var sceneId=String(job.scene_id||'').trim();
     var imgRaw=String(job.image_base64||'').trim();
     var extraPrompt=job.prompt?String(job.prompt).trim():'';
