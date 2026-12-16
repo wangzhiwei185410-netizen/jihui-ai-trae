@@ -213,19 +213,64 @@ window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase(
 // /__jh_blank 同源占位页（供端内 window.open 的新窗口先落地，随后被应用导航到真实地址）
 const BLANK_PAGE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>极绘AI 加载中…</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0b0d;color:#8b93a7;font:14px system-ui,sans-serif}</style></head><body>正在打开极绘AI…</body></html>';
 
-// 对话出图卡片 ↔ 已登录主界面 的同源桥页（pages.dev 源）：只做 BroadcastChannel 转发，不落任何数据。
-const BRIDGE_PAGE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>bridge</title></head><body><script>(function(){try{var bc=null;try{bc=new BroadcastChannel(\'jh-agent-v1\');}catch(e){}window.addEventListener(\'message\',function(ev){var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!==\'card\')return;if(bc){try{bc.postMessage(d);}catch(e){}}});if(bc){bc.onmessage=function(ev){var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!==\'exec\')return;try{window.parent.postMessage(d,\'*\');}catch(e){}};}}catch(e){}})();<\/script></body></html>';
+// 对话出图卡片 ↔ 已登录主界面 的同源桥页（pages.dev 源）：只做任务提交与进度轮询，不落任何数据。
+// 被卡片以隐藏 iframe 加载。宿主给卡片与主界面的是两个不同源沙箱，浏览器按顶级站点分区后
+// BroadcastChannel 互不可见，所以改走 pages.dev 同源的 /__trae_mcp/__relay/* 临时中继。
+const BRIDGE_PAGE_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>bridge</title></head><body><script>(function(){
+try{
+var RELAY='/__trae_mcp/__relay';
+var cur=null,timer=null,lastSig='',lastSubmit='',hintShown=false;
+function toCard(d){try{d.__jh=1;d.from='exec';window.parent.postMessage(d,'*');}catch(e){}}
+function stopPoll(){if(timer){clearInterval(timer);timer=null;}cur=null;}
+function beginPoll(jobId,attempt){
+  stopPoll();cur={jobId:jobId,attempt:attempt||1};lastSig='';hintShown=false;
+  var started=Date.now();
+  timer=setInterval(function(){
+    var c=cur;if(!c)return;
+    fetch(RELAY+'/status?jobId='+encodeURIComponent(c.jobId)).then(function(r){return r.json();}).then(function(res){
+      var s=res&&res.status;
+      if(s&&(s.attempt||1)===(c.attempt||1)){
+        var sig=[s.type,s.status||'',s.percent||0,s.message||''].join('|');
+        if(sig!==lastSig||s.type==='done'||s.type==='error'){
+          lastSig=sig;toCard(s);
+          if(s.type==='done'||s.type==='error')stopPoll();
+        }
+      }else if(!hintShown&&Date.now()-started>12000){
+        hintShown=true;
+        toCard({type:'progress',jobId:c.jobId,percent:8,message:'正在等待极绘AI 主界面接收任务…（请确认右侧栏已打开极绘AI 主界面）'});
+      }
+    }).catch(function(){});
+  },1400);
+}
+window.addEventListener('message',function(ev){
+  var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!=='card')return;
+  if(d.type==='ping'){toCard({type:'alive',hasToken:true});return;}
+  if(d.type==='job'){
+    var job=d.job||{};var jid=String(job.id||'');if(!jid)return;
+    var att=job.attempt||1;var sig=jid+'@'+att;
+    if(sig===lastSubmit&&cur&&cur.jobId===jid&&(cur.attempt||1)===att)return;
+    lastSubmit=sig;
+    fetch(RELAY+'/job',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({job:job})}).then(function(r){return r.json();}).then(function(res){
+      if(!res||!res.ok){toCard({type:'error',jobId:jid,message:'提交任务失败（'+(res&&res.error||'未知错误')+'）'});return;}
+      beginPoll(jid,att);
+      toCard({type:'progress',jobId:jid,percent:6,message:'正在连接极绘AI 主界面…'});
+    }).catch(function(){toCard({type:'error',jobId:jid,message:'提交任务失败（网络异常），请稍后重试'});});
+  }
+});
+}catch(e){}
+})();<\/script></body></html>`;
 
 /**
  * 端内主界面执行器：让「TRAE 对话里 Agent 的 generate_image 出图任务」在已登录的主界面 iframe 里执行。
  *
- * 链路：工具卡片（sandbox）→ 桥页(iframe, pages.dev) → BroadcastChannel → 本脚本（已登录主界面 iframe）
+ * 链路：工具卡片（sandbox）→ 桥页(iframe, pages.dev) → POST /__trae_mcp/__relay/job → 本脚本（已登录主界面 iframe）轮询取出 → POST /__trae_mcp/__relay/status → 卡片展示
  *   - 登录凭据：只在本页内存里旁路记录页面自身 fetch 发出的 Bearer 令牌，不落地、不外传；
  *   - 出图请求：直接调极绘AI 本身的公开接口（上传 → 创建 → 轮询），与页面手动出图同一套；
  *   - 按 jobId 去重，避免卡片重发导致重复扣积分。
  */
 const AGENT_BRIDGE_SCRIPT = `<script>(function(){try{
 if(window.__jhAgentBC)return;window.__jhAgentBC=true;
+var RELAY='/__trae_mcp/__relay';
 var tk=null;
 if(typeof window.fetch==='function'&&!window.__jhTokenHook){
   window.__jhTokenHook=true;
@@ -243,9 +288,7 @@ if(typeof window.fetch==='function'&&!window.__jhTokenHook){
     return origFetch.apply(this,arguments);
   };
 }
-if(typeof BroadcastChannel==='undefined')return;
-var bc=new BroadcastChannel('jh-agent-v1');
-function post(o){try{o.__jh=1;o.from='exec';bc.postMessage(o);}catch(e){}}
+function post(o){try{o.__jh=1;o.from='exec';fetch(RELAY+'/status',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)}).catch(function(){});}catch(e){}}
 function errMsg(e){return(e&&e.message)?e.message:String(e||'未知错误');}
 function abs(u){if(!u)return u;var s=String(u);if(/^https?:\\/\\//i.test(s)||s.indexOf('data:')===0)return s;return location.origin+(s.charAt(0)==='/'?'':'/')+s;}
 function api(p,opts){
@@ -294,9 +337,9 @@ function poll(id,prog,pts){
     setTimeout(tick,1200);
   });
 }
-function run(job){
+function run(job,att){
   var jid=String(job.id||'');
-  function prog(st,pct,msg){post({type:'progress',jobId:jid,status:st,percent:pct||0,message:msg||''});}
+  function prog(st,pct,msg){post({type:'progress',jobId:jid,attempt:att,status:st,percent:pct||0,message:msg||''});}
   return new Promise(function(resolve,reject){
     if(!tk){var e0=new Error('极绘AI 未登录或登录已失效，请先在主界面登录');e0.code='NO_AUTH';return reject(e0);}
     var sceneId=String(job.scene_id||'').trim();
@@ -332,20 +375,22 @@ function run(job){
 }
 var seen={};var running=false;
 function handleJob(job){
-  var jid=String(job&&job.id||'');
-  if(!jid||seen[jid])return;
-  seen[jid]=1;
-  if(running){post({type:'error',jobId:jid,message:'上一条出图任务还在进行中，请等它完成后再试'});return;}
+  var jid=String(job&&job.id||'');var att=Number(job&&job.attempt)||1;
+  if(!jid)return;
+  var key=jid+'@'+att;
+  if(seen[key])return;
+  seen[key]=1;
+  if(running){post({type:'error',jobId:jid,attempt:att,message:'上一条出图任务还在进行中，请等它完成后再试'});return;}
   running=true;
-  run(job).then(function(res){running=false;var o={type:'done',jobId:jid};for(var k in res)o[k]=res[k];post(o);},function(e){running=false;post({type:'error',jobId:jid,code:(e&&e.code)||'FAIL',message:errMsg(e)});});
+  run(job,att).then(function(res){running=false;var o={type:'done',jobId:jid,attempt:att};for(var k in res)o[k]=res[k];post(o);},function(e){running=false;post({type:'error',jobId:jid,attempt:att,code:(e&&e.code)||'FAIL',message:errMsg(e)});});
 }
-bc.onmessage=function(ev){
-  var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!=='card')return;
-  if(d.type==='ping'){post({type:'alive',hasToken:!!tk});return;}
-  if(d.type==='job'){handleJob(d.job||{});return;}
-};
-post({type:'alive',hasToken:!!tk});
-setInterval(function(){post({type:'alive',hasToken:!!tk});},10000);
+function pollJob(){
+  try{
+    if(document.hidden)return;
+    fetch(RELAY+'/job',{method:'GET'}).then(function(r){return r.json();}).then(function(j){var job=j&&j.job;if(job)handleJob(job);}).catch(function(){});
+  }catch(e){}
+}
+setInterval(pollJob,2200);setTimeout(pollJob,300);
 }catch(e){}})();<\/script>`;
 
 // 骨架编辑器独立窗口（TRAE 端内弹出）专用：新手引导只看一次。
