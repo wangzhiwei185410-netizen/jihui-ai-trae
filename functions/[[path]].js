@@ -66,11 +66,14 @@ export async function onRequest({ request }) {
 
   // ---- 组装回源请求头 ----
   const headers = new Headers();
+  // 端内取结果图专用：带 X-Jh-Follow: 1 时由本函数服务端跟随源站 302（COS/CDN 签名直链），
+  // 避免浏览器跨域跟随重定向时被 CORS 拦截（卡片沙箱无法显示 → 主界面取不到图字节）。
+  const followRedirect = request.headers.get('x-jh-follow') === '1';
   for (const [name, value] of request.headers) {
     const key = name.toLowerCase();
     if (key === 'host' || key.startsWith('cf-') || HOP_BY_HOP.includes(key)) continue;
     if (key === 'x-forwarded-for' || key === 'x-forwarded-proto' || key === 'x-forwarded-host' || key === 'x-real-ip') continue;
-    if (key === 'origin' || key === 'referer') continue;
+    if (key === 'origin' || key === 'referer' || key === 'x-jh-follow') continue;
     headers.set(name, value);
   }
   headers.set('X-Forwarded-Proto', 'https');
@@ -86,7 +89,7 @@ export async function onRequest({ request }) {
       method: request.method,
       headers,
       body: hasBody ? request.body : undefined,
-      redirect: 'manual',
+      redirect: followRedirect ? 'follow' : 'manual',
     });
   } catch (err) {
     return new Response(
@@ -348,28 +351,112 @@ function uploadData(raw,nameBase){
 }
 /* 卡片沙箱（trae-mcp-app://）里 <img> 请求无法携带登录 Cookie/Authorization，直接给图片地址会一直加载失败。
    这里在主界面用已登录会话把结果图（优先 1280 预览变体）取回并转成 data URL 随任务结果回传卡片显示。 */
-function grabImage(res){
-  var url=(res&&res.previewUrl)||((res&&res.images&&res.images[0])||'');
-  if(!url)return Promise.resolve(res);
-  if(url.indexOf('data:image/')===0){res.imageData=url;return Promise.resolve(res);}
-  if((url.indexOf('/api/project/assets/')>=0||url.indexOf('/api/generation/')>=0)&&url.indexOf('variant=')<0){
-    url+=(url.indexOf('?')>=0?'&':'?')+'variant=preview';
-  }
+function readBlobDataUrl(b){
+  return new Promise(function(resolve){
+    try{
+      var fr=new FileReader();
+      fr.onload=function(){resolve(String(fr.result||''));};
+      fr.onerror=function(){resolve('');};
+      fr.readAsDataURL(b);
+    }catch(e){resolve('');}
+  });
+}
+/** 结果图传给卡片前先压成 ≤960px JPEG：避免大图 base64 在慢链路上传/下载超时，也让卡片秒显示 */
+function shrinkImageData(dataUrl){
+  return new Promise(function(resolve){
+    try{
+      if(typeof Image==='undefined'||typeof document==='undefined'||typeof document.createElement!=='function'){resolve('');return;}
+      var img=new Image();
+      img.onload=function(){
+        try{
+          var w=img.naturalWidth||img.width,h=img.naturalHeight||img.height;
+          if(!w||!h){resolve('');return;}
+          var maxSide=960;
+          var scale=Math.min(1,maxSide/Math.max(w,h));
+          var cw=Math.max(1,Math.round(w*scale)),ch=Math.max(1,Math.round(h*scale));
+          var c=document.createElement('canvas');c.width=cw;c.height=ch;
+          var g=c.getContext('2d');g.fillStyle='#ffffff';g.fillRect(0,0,cw,ch);g.drawImage(img,0,0,cw,ch);
+          var out=c.toDataURL('image/jpeg',0.82);
+          if(out&&out.indexOf('data:image/jpeg')===0&&out.length<dataUrl.length){resolve(out);return;}
+          resolve('');
+        }catch(e){resolve('');}
+      };
+      img.onerror=function(){resolve('');};
+      img.src=dataUrl;
+    }catch(e){resolve('');}
+  });
+}
+function tryFetchImage(url,extra){
   var h={};if(tk)h['Authorization']='Bearer '+tk;var f0=curFp();if(f0)h['X-Device-Fingerprint']=f0;
+  if(extra)for(var k in extra){if(Object.prototype.hasOwnProperty.call(extra,k))h[k]=extra[k];}
   return fetch(url,{method:'GET',headers:h,credentials:'include'}).then(function(r){
-    if(!r||!r.ok)return null;
-    return r.blob();
-  }).then(function(b){
-    if(!b||!b.size||b.size>6*1024*1024)return res;
-    return new Promise(function(resolve){
-      try{
-        var fr=new FileReader();
-        fr.onload=function(){var dd=String(fr.result||'');if(dd.indexOf('data:image/')===0)res.imageData=dd;resolve(res);};
-        fr.onerror=function(){resolve(res);};
-        fr.readAsDataURL(b);
-      }catch(e){resolve(res);}
+    if(!r)return {err:'no_resp'};
+    if(!r.ok)return {err:'http'+r.status};
+    var ct='';try{ct=String((r.headers&&r.headers.get&&r.headers.get('content-type'))||'');}catch(e){}
+    var lct=ct.toLowerCase();
+    if(lct&&lct.indexOf('image/')<0&&lct.indexOf('octet-stream')<0)return {err:'ct_'+(lct.split(';')[0]||'x').slice(0,24)};
+    return r.blob().then(function(b){
+      if(!b||!b.size)return {err:'empty'};
+      if(b.size>14*1024*1024)return {err:'big'};
+      return {blob:b};
     });
-  }).catch(function(){return res;});
+  }).catch(function(){return {err:'net'};});
+}
+/* 卡片沙箱（trae-mcp-app://）里 <img> 请求无法携带登录 Cookie/Authorization，直接给图片地址会一直加载失败。
+   这里在主界面用已登录会话把结果图取回 → 缩到 ≤960px JPEG → data URL 随任务结果回传卡片显示。
+   取图优先走本域代理并带 X-Jh-Follow:1，由 Pages Function 服务端跟随源站 302（COS/CDN 签名直链），
+   规避浏览器跨域跟随重定向的 CORS 拦截；失败自动回退其它地址并记录 imageNote 供排查。 */
+function grabImage(res){
+  var imgs=(res&&Array.isArray(res.images))?res.images:[];
+  var list=[];
+  function add(u){if(u&&typeof u==='string'&&u.indexOf('data:image/')!==0&&list.indexOf(u)<0)list.push(u);}
+  function addApi(u){
+    if(!u)return;
+    if(u.indexOf('/api/generation/')>=0||u.indexOf('/api/project/assets/')>=0){
+      if(u.indexOf('variant=')<0)u+=(u.indexOf('?')>=0?'&':'?')+'variant=preview';
+      add(u);
+    }
+  }
+  var first=(res&&res.previewUrl)||'';
+  if(first&&first.indexOf('data:image/')===0){res.imageData=first;res.imageNote='inline';return Promise.resolve(res);}
+  addApi(first);
+  if(first)add(first);
+  for(var i=0;i<imgs.length&&i<3;i++)addApi(imgs[i]);
+  if(!list.length)return Promise.resolve(res);
+  var idx=0,notes=[];
+  function next(){
+    if(idx>=list.length){res.imageNote=notes.join(',').slice(0,180)||'nodata';return Promise.resolve(res);}
+    var url=list[idx++];
+    var isOwn=String(url).indexOf(location.origin)===0;
+    var tries=isOwn&&url.indexOf('/api/')>=0?[{'X-Jh-Follow':'1'},null]:[null];
+    var p=Promise.resolve(null);
+    for(var ti=0;ti<tries.length;ti++){
+      (function(extra){
+        p=p.then(function(cur){
+          if(cur&&cur.blob)return cur;
+          return tryFetchImage(url,extra).then(function(r){
+            if(r&&r.blob)return r;
+            if(r&&r.err&&notes.indexOf(r.err)<0)notes.push(r.err);
+            return null;
+          });
+        });
+      })(tries[ti]);
+    }
+    return p.then(function(r){
+      if(!r||!r.blob)return next();
+      return readBlobDataUrl(r.blob).then(function(dd){
+        if(dd.indexOf('data:image/')!==0){if(notes.indexOf('read')<0)notes.push('read');return next();}
+        return shrinkImageData(dd).then(function(cmp){
+          var out=cmp||dd;
+          if(out.length>8*1024*1024){if(notes.indexOf('bigdata')<0)notes.push('bigdata');return next();}
+          res.imageData=out;
+          res.imageNote=cmp?'ok_c':'ok_raw';
+          return res;
+        });
+      });
+    });
+  }
+  return next().catch(function(){return res;});
 }
 function poll(id,prog,pts){
   var started=Date.now();var last=-1;
