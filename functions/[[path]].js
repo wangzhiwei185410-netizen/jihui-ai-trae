@@ -271,22 +271,27 @@ window.addEventListener('message',function(ev){
 const AGENT_BRIDGE_SCRIPT = `<script>(function(){try{
 if(window.__jhAgentBC)return;window.__jhAgentBC=true;
 var RELAY='/__trae_mcp/__relay';
-var tk=null;
+var tk=null,fp=null;
 if(typeof window.fetch==='function'&&!window.__jhTokenHook){
   window.__jhTokenHook=true;
   var origFetch=window.fetch;
   window.fetch=function(input,init){
     try{
-      var h=init&&init.headers,a=null;
+      var h=init&&init.headers,a=null,f=null;
       if(h){
-        if(typeof h.get==='function')a=h.get('Authorization')||h.get('authorization');
-        else if(Array.isArray(h)){for(var i=0;i<h.length;i++){if(String(h[i][0]).toLowerCase()==='authorization')a=h[i][1];}}
-        else{a=h.Authorization||h.authorization||null;}
+        if(typeof h.get==='function'){a=h.get('Authorization')||h.get('authorization');f=h.get('X-Device-Fingerprint')||h.get('x-device-fingerprint');}
+        else if(Array.isArray(h)){for(var i=0;i<h.length;i++){var kn=String(h[i][0]).toLowerCase();if(kn==='authorization')a=h[i][1];else if(kn==='x-device-fingerprint')f=h[i][1];}}
+        else{a=h.Authorization||h.authorization||null;f=h['X-Device-Fingerprint']||h['x-device-fingerprint']||null;}
       }
       if(typeof a==='string'){var m=/^Bearer\\s+(\\S+)/i.exec(a);if(m)tk=m[1];}
+      if(typeof f==='string'&&f)fp=f;
     }catch(e){}
     return origFetch.apply(this,arguments);
   };
+}
+function curFp(){
+  try{var s=sessionStorage.getItem('device_fingerprint');if(s)return s;}catch(e){}
+  return fp;
 }
 function post(o){try{o.__jh=1;o.from='exec';fetch(RELAY+'/status',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)}).catch(function(){});}catch(e){}}
 function errMsg(e){return(e&&e.message)?e.message:String(e||'未知错误');}
@@ -295,6 +300,7 @@ function api(p,opts){
   opts=opts||{};
   var h={};var src=opts.headers||{};for(var k in src){h[k]=src[k];}
   if(tk)h['Authorization']='Bearer '+tk;
+  var f=curFp();if(f)h['X-Device-Fingerprint']=f;
   if(String(opts.method||'GET').toUpperCase()!=='GET')h['X-Requested-With']='XMLHttpRequest';
   var cfg={method:opts.method||'GET',headers:h,credentials:'include'};
   if(opts.body!==undefined)cfg.body=opts.body;
