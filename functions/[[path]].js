@@ -240,7 +240,7 @@ function beginPoll(jobId,attempt){
         toCard({type:'progress',jobId:c.jobId,percent:8,message:'正在等待极绘AI 主界面接收任务…（请确认右侧栏已打开极绘AI 主界面）'});
       }
     }).catch(function(){});
-  },1400);
+  },800);
 }
 window.addEventListener('message',function(ev){
   var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!=='card')return;
@@ -319,6 +319,31 @@ function b64ToBytes(b64){
   var bin=atob(s);var n=bin.length;var u=new Uint8Array(n);for(var x=0;x<n;x++)u[x]=bin.charCodeAt(x);return u;
 }
 function mimeOf(b64){var m=/^data:([^;,]+)/i.exec(String(b64||''));return m?m[1].toLowerCase():'image/png';}
+/* 卡片沙箱（trae-mcp-app://）里 <img> 请求无法携带登录 Cookie/Authorization，直接给图片地址会一直加载失败。
+   这里在主界面用已登录会话把结果图（优先 1280 预览变体）取回并转成 data URL 随任务结果回传卡片显示。 */
+function grabImage(res){
+  var url=(res&&res.previewUrl)||((res&&res.images&&res.images[0])||'');
+  if(!url)return Promise.resolve(res);
+  if(url.indexOf('data:image/')===0){res.imageData=url;return Promise.resolve(res);}
+  if((url.indexOf('/api/project/assets/')>=0||url.indexOf('/api/generation/')>=0)&&url.indexOf('variant=')<0){
+    url+=(url.indexOf('?')>=0?'&':'?')+'variant=preview';
+  }
+  var h={};if(tk)h['Authorization']='Bearer '+tk;var f0=curFp();if(f0)h['X-Device-Fingerprint']=f0;
+  return fetch(url,{method:'GET',headers:h,credentials:'include'}).then(function(r){
+    if(!r||!r.ok)return null;
+    return r.blob();
+  }).then(function(b){
+    if(!b||!b.size||b.size>6*1024*1024)return res;
+    return new Promise(function(resolve){
+      try{
+        var fr=new FileReader();
+        fr.onload=function(){var dd=String(fr.result||'');if(dd.indexOf('data:image/')===0)res.imageData=dd;resolve(res);};
+        fr.onerror=function(){resolve(res);};
+        fr.readAsDataURL(b);
+      }catch(e){resolve(res);}
+    });
+  }).catch(function(){return res;});
+}
 function poll(id,prog,pts){
   var started=Date.now();var last=-1;
   return new Promise(function(resolve,reject){
@@ -331,16 +356,18 @@ function poll(id,prog,pts){
           var imgs=[];if(Array.isArray(d.images)){for(var i=0;i<d.images.length;i++){var it=d.images[i];if(it&&it.imageUrl)imgs.push(it.imageUrl);}}
           if(!imgs.length&&d.imageUrl)imgs.push(d.imageUrl);
           var pv=d.previewUrl||('/api/generation/'+encodeURIComponent(id)+'/preview');
-          return resolve({id:id,previewUrl:abs(pv),images:imgs.map(abs),pointsCost:(d.pointsCost!=null?d.pointsCost:pts)});
+          var doneRes={id:id,previewUrl:abs(pv),images:imgs.map(abs),pointsCost:(d.pointsCost!=null?d.pointsCost:pts)};
+          grabImage(doneRes).then(function(rr){resolve(rr);});
+          return;
         }
         if(st==='failed'||st==='cancelled'||st==='timeout'){return reject(new Error(d.errorMessage||('出图失败（'+st+'）')));}
         var pct=typeof d.progress==='number'?d.progress:0;
         var p=st==='processing'?Math.max(35,Math.min(95,pct||40)):(st==='pending'?22:30);
         if(p!==last){last=p;prog(st||'processing',p,st==='processing'?('正在生成效果图'+(pct?(' '+pct+'%'):'')+'…'):'排队中…');}
-        setTimeout(tick,2500);
-      },function(){setTimeout(tick,3000);});
+        setTimeout(tick,1800);
+      },function(){setTimeout(tick,2500);});
     }
-    setTimeout(tick,1200);
+    setTimeout(tick,500);
   });
 }
 function run(job,att){
@@ -396,7 +423,7 @@ function pollJob(){
     fetch(RELAY+'/job',{method:'GET'}).then(function(r){return r.json();}).then(function(j){var job=j&&j.job;if(job)handleJob(job);}).catch(function(){});
   }catch(e){}
 }
-setInterval(pollJob,2200);setTimeout(pollJob,300);
+setInterval(pollJob,1200);setTimeout(pollJob,200);
 }catch(e){}})();<\/script>`;
 
 // 骨架编辑器独立窗口（TRAE 端内弹出）专用：新手引导只看一次。
