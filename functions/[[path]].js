@@ -3,6 +3,9 @@
  *
  * 链路：浏览器 → https://jihui-ai-trae.pages.dev → Cloudflare Tunnel → 服务器 127.0.0.1:80
  * 走隧道的原因：腾讯云对未备案域名的 80 端口请求做 EdgeOne 拦截，直连反代不可行。
+ *
+ * 部署位置：仓库根目录 functions/[[path]].js
+ * 只做请求转发与必要响应头修正，不改源站任何代码、配置、数据。
  */
 
 // 隧道地址（quick tunnel，进程重启后会变；变了只改这一行）
@@ -17,6 +20,7 @@ const HOP_BY_HOP = ['connection','keep-alive','proxy-authenticate','proxy-author
 export async function onRequest({ request }) {
   const url = new URL(request.url);
   const origin = request.headers.get('Origin');
+  // 只有本站自己被允许跨域，其它站点一律拿不到读取权限
   const corsOk = origin === url.origin;
 
   if (request.method === 'OPTIONS') {
@@ -32,6 +36,7 @@ export async function onRequest({ request }) {
     return new Response(null, { status: 204, headers });
   }
 
+  // ---- 组装回源请求头 ----
   const headers = new Headers();
   for (const [name, value] of request.headers) {
     const key = name.toLowerCase();
@@ -62,6 +67,7 @@ export async function onRequest({ request }) {
     );
   }
 
+  // ---- 组装回给浏览器的响应头 ----
   const out = new Headers(upstream.headers);
   for (const h of HOP_BY_HOP) out.delete(h);
 
@@ -73,8 +79,10 @@ export async function onRequest({ request }) {
     }
   }
 
+  // Set-Cookie：去掉源站 Domain（否则浏览器不认 pages.dev 的 Cookie），补 Secure
   rewriteSetCookie(out, upstream);
 
+  // 3xx 跳转地址里的隧道域名换成 pages.dev
   const location = out.get('location');
   if (location && location.startsWith(ORIGIN)) {
     out.set('location', url.origin + location.slice(ORIGIN.length));
@@ -110,8 +118,16 @@ function rewriteSetCookie(out, upstream) {
 
   out.delete('set-cookie');
   for (const cookie of cookies) {
+    // Cookie 名：第一个 '=' 之前的内容
+    const name = cookie.split('=')[0].trim();
+    // 端内页面是跨站 iframe：SameSite=Lax 的私有图片凭证 Cookie 不会被 <img> 请求携带，
+    // 历史作品图 / 出图结果图会被当成匿名请求 403。只对 image_access_token 这一个
+    // Cookie 改为 SameSite=None（必须配 Secure），其余（如 refresh_token）保持 Lax 不动。
+    const isImageCookie = name.toLowerCase() === 'image_access_token';
     let value = cookie.replace(/;\s*domain=[^;]*/gi, '').replace(/;\s*secure\b/gi, '');
+    if (isImageCookie) value = value.replace(/;\s*samesite=[^;]*/gi, '');
     if (!/;\s*path=/i.test(value)) value += '; Path=/';
+    if (isImageCookie) value += '; SameSite=None';
     value += '; Secure';
     out.append('Set-Cookie', value);
   }
