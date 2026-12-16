@@ -213,12 +213,14 @@ if(window.__jhEmbedPatched)return;window.__jhEmbedPatched=true;
 // - 完全没有该 Cookie：说明是本设备第一次登录极绘AI → 本次允许正常展示协议/引导/规则弹窗，并写入 Cookie；
 // - 已有该 Cookie：以后任何一次登录都直接跳过/压制这些一次性弹窗与引导。
 var seen=false;try{seen=/(?:^|;\\s*)jh_first_login_seen=1(?:;|$)/.test(document.cookie);}catch(e){}
-if(!seen){try{document.cookie='jh_first_login_seen=1; Path=/; Max-Age=31536000; SameSite=None; Secure';}catch(e){}return;}
+if(!seen){try{document.cookie='jh_first_login_seen=1; Path=/; Max-Age=31536000; SameSite=None; Secure';}catch(e){}}
+if(seen){
 var exact={ve_agreement_version:'2099-12-31',ve_onboarding_done:'true','ai-compliance-notice-seen':'1','jihui_welcome_seen_v1':'1','prompt-factory-guide-read':'true','jh_skeleton_tour_v1':'1'};
 var prefixes=['create_primary_guide_seen_v1_','jihui_beta_round2_welcome_v2_'];
 var get=Storage.prototype.getItem;
 Storage.prototype.getItem=function(k){if(typeof k==='string'){if(Object.prototype.hasOwnProperty.call(exact,k))return exact[k];for(var i=0;i<prefixes.length;i++){if(k.indexOf(prefixes[i])===0)return '1';}}return get.apply(this,arguments);};
 for(var key in exact){try{localStorage.setItem(key,exact[key]);}catch(e){}}
+}
 var RT='jihui_refresh_token';
 function readCK(){try{var cs=String(document.cookie||'').split(';');for(var i=0;i<cs.length;i++){var p=cs[i].trim();if(p.indexOf('jh_rt=')===0)return decodeURIComponent(p.slice(6))||'';}}catch(e){}return '';}
 function writeCK(v){try{if(v)document.cookie='jh_rt='+encodeURIComponent(v)+'; Path=/; Max-Age=604800; SameSite=None; Secure';else document.cookie='jh_rt=; Path=/; Max-Age=0; SameSite=None; Secure';}catch(e){}}
@@ -233,6 +235,27 @@ else{writeCK(curRT);writeLS(curRT);}
 }catch(e){}
 var open=window.open;
 window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase();if(s===''||s==='about:blank'){var sw=(window.screen&&window.screen.availWidth)||1280,sh=(window.screen&&window.screen.availHeight)||800;var ff='width='+sw+',height='+sh+',left=0,top=0,resizable=yes';var w=open.call(window,window.location.origin+'/__jh_blank',t||'_blank',ff);try{if(w){w.moveTo(0,0);w.resizeTo(sw,sh);}}catch(e){}return w;}}catch(e){}return open.apply(window,arguments);};
+// 端内窄栏（手机布局）下源站隐藏了顶部 Header，谈单库入口随 Header 一起不可见；
+// 这里补一个轻量悬浮入口，点击后同标签进入 /present 谈单库首页（与移动端同标签进入语义一致）。
+function jhPresentEntry(){try{
+  if(document.getElementById('jh-present-entry'))return;
+  var p=location.pathname;
+  if(p.indexOf('/present')===0||p.indexOf('/skeleton-editor')===0||p.indexOf('/admin')===0)return;
+  if(window.innerWidth>=768||!document.body)return;
+  var b=document.createElement('button');
+  b.id='jh-present-entry';b.type='button';b.setAttribute('aria-label','打开谈单库');
+  b.innerHTML='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></svg><span>谈单库</span>';
+  b.style.cssText='position:fixed;left:14px;bottom:calc(66px + env(safe-area-inset-bottom, 0px));z-index:45;display:flex;align-items:center;gap:6px;height:38px;padding:0 15px;border:0;border-radius:999px;background:linear-gradient(135deg,#5B9BFF 0%,#4E73F6 45%,#7A5CF0 100%);color:#fff;font:600 13px/1 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:0.02em;box-shadow:0 6px 18px rgba(56,96,220,0.38);cursor:pointer;';
+  b.onclick=function(){try{window.location.assign('/present');}catch(e){location.href='/present';}};
+  document.body.appendChild(b);
+}catch(e){}}
+jhPresentEntry();
+setInterval(function(){try{
+  var b=document.getElementById('jh-present-entry');
+  var p=location.pathname;
+  var should=p.indexOf('/present')!==0&&p.indexOf('/skeleton-editor')!==0&&p.indexOf('/admin')!==0&&window.innerWidth<768;
+  if(should){if(!b)jhPresentEntry();}else if(b&&b.parentNode){b.parentNode.removeChild(b);}
+}catch(e){}},900);
 }catch(e){}})();<\/script>`;
 
 // /__jh_blank 同源占位页（供端内 window.open 的新窗口先落地，随后被应用导航到真实地址）
