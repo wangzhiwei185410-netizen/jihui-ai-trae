@@ -149,12 +149,17 @@ export async function onRequest({ request }) {
     });
   }
 
-  // TRAE 端内独立弹窗里的骨架编辑器页（由 /__jh_blank 跳转而来，带 jh_trae_popup Cookie）：
-  // 新手引导只看一次 —— 引导一旦展示出来就把已看过标记写入本次会话的 localStorage。
+  // TRAE 端内独立弹窗里的轻量化骨架系统（/skeleton-editor）与谈单库（/present、/present/*）
+  // （由 /__jh_blank 跳转而来，带 jh_trae_popup Cookie）：
+  // 这些新窗口一律不再展示首次登录的协议/提示弹窗与引导教程（在应用脚本执行前直接标记已看过）。
   const fromTraePopup = /(?:^|;\s*)jh_trae_popup=1(?:;|$)/.test(request.headers.get('cookie') || '');
-  if (request.method === 'GET' && isHtml && !embedded && fromTraePopup && url.pathname === '/skeleton-editor') {
+  const isTraePopupPath =
+    url.pathname === '/skeleton-editor' ||
+    url.pathname === '/present' ||
+    url.pathname.startsWith('/present/');
+  if (request.method === 'GET' && isHtml && !embedded && fromTraePopup && isTraePopupPath) {
     const html = await upstream.text();
-    const next = injectAfterCharset(html, POPUP_TOUR_SCRIPT);
+    const next = injectAfterCharset(html, POPUP_NO_ONBOARD_SCRIPT);
     out.delete('content-encoding');
     out.delete('content-length');
     out.delete('etag');
@@ -204,7 +209,12 @@ function isEmbeddedIframe(request) {
  */
 const EMBED_FLAG_SCRIPT = `<script>(function(){try{
 if(window.__jhEmbedPatched)return;window.__jhEmbedPatched=true;
-var exact={ve_agreement_version:'2099-12-31',ve_onboarding_done:'true','ai-compliance-notice-seen':'1','jihui_welcome_seen_v1':'1','prompt-factory-guide-read':'true'};
+// 跨窗口共享的「首次登录弹窗已展示」标记（Cookie，有效期 1 年）：
+// - 完全没有该 Cookie：说明是本设备第一次登录极绘AI → 本次允许正常展示协议/引导/规则弹窗，并写入 Cookie；
+// - 已有该 Cookie：以后任何一次登录都直接跳过/压制这些一次性弹窗与引导。
+var seen=false;try{seen=/(?:^|;\\s*)jh_first_login_seen=1(?:;|$)/.test(document.cookie);}catch(e){}
+if(!seen){try{document.cookie='jh_first_login_seen=1; Path=/; Max-Age=31536000; SameSite=None; Secure';}catch(e){}return;}
+var exact={ve_agreement_version:'2099-12-31',ve_onboarding_done:'true','ai-compliance-notice-seen':'1','jihui_welcome_seen_v1':'1','prompt-factory-guide-read':'true','jh_skeleton_tour_v1':'1'};
 var prefixes=['create_primary_guide_seen_v1_','jihui_beta_round2_welcome_v2_'];
 var get=Storage.prototype.getItem;
 Storage.prototype.getItem=function(k){if(typeof k==='string'){if(Object.prototype.hasOwnProperty.call(exact,k))return exact[k];for(var i=0;i<prefixes.length;i++){if(k.indexOf(prefixes[i])===0)return '1';}}return get.apply(this,arguments);};
@@ -571,18 +581,19 @@ function pollJob(){
 setInterval(pollJob,1200);setTimeout(pollJob,200);
 }catch(e){}})();<\/script>`;
 
-// 骨架编辑器独立窗口（TRAE 端内弹出）专用：新手引导只看一次。
-// 本地端在用户点「完成 / 跳过 / Esc」时写 localStorage；端内用户常直接关窗口，
-// 这里在引导真正展示出来（页面出现「新手引导」弹层）时立刻补写已看过标记，
-// 同一次 TRAE 会话内再次进入就不会再弹。普通浏览器不注入，行为不变。
-const POPUP_TOUR_SCRIPT = `<script>(function(){try{
-var KEY='jh_skeleton_tour_v1';
-if(localStorage.getItem(KEY)==='1')return;
-var done=false;var obs=null;
-var mark=function(){if(done)return;done=true;try{localStorage.setItem(KEY,'1');}catch(e){}if(obs){try{obs.disconnect();}catch(e){}}};
-var check=function(){try{if(document.querySelector('[role="dialog"][aria-label="新手引导"]'))mark();}catch(e){}};
-if(typeof MutationObserver!=='undefined'){try{obs=new MutationObserver(check);obs.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}
-var n=0;var t=setInterval(function(){check();if(done||++n>60)clearInterval(t);},500);
+// 轻量化骨架系统（/skeleton-editor）与谈单库（/present*）在 TRAE 端内弹出的新窗口专用：
+// 新窗口的 localStorage / sessionStorage 是全新的，应用会误以为又是「首次登录」而再次弹出
+// 协议确认、AI 合规提示、欢迎/新手引导、骨架新手引导教程。这里在应用脚本执行前把这些
+// 一次性标记直接置为「已看过」，使新窗口完全不出现任何首次登录类弹窗与引导。
+// 普通浏览器（无 jh_trae_popup Cookie）不注入，行为不变。
+const POPUP_NO_ONBOARD_SCRIPT = `<script>(function(){try{
+try{document.cookie='jh_first_login_seen=1; Path=/; Max-Age=31536000; SameSite=None; Secure';}catch(e){}
+if(window.__jhPopupPatched)return;window.__jhPopupPatched=true;
+var exact={ve_agreement_version:'2099-12-31',ve_onboarding_done:'true','ai-compliance-notice-seen':'1','jihui_welcome_seen_v1':'1','prompt-factory-guide-read':'true','jh_skeleton_tour_v1':'1'};
+var prefixes=['create_primary_guide_seen_v1_','jihui_beta_round2_welcome_v2_'];
+var get=Storage.prototype.getItem;
+Storage.prototype.getItem=function(k){if(typeof k==='string'){if(Object.prototype.hasOwnProperty.call(exact,k))return exact[k];for(var i=0;i<prefixes.length;i++){if(k.indexOf(prefixes[i])===0)return '1';}}return get.apply(this,arguments);};
+for(var key in exact){try{localStorage.setItem(key,exact[key]);}catch(e){}}
 }catch(e){}})();<\/script>`;
 
 function rewriteSetCookie(out, upstream) {
