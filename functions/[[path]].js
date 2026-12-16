@@ -491,7 +491,8 @@ function run(job,att){
     if(!tk){var e0=new Error('极绘AI 未登录或登录已失效，请先在主界面登录');e0.code='NO_AUTH';return reject(e0);}
     var sceneId=String(job.scene_id||'').trim();
     var imgRaw=String(job.image_base64||'').trim();
-    var prompt=job.prompt?String(job.prompt).trim():'';
+    var extraPrompt=job.prompt?String(job.prompt).trim():'';
+    var previewTid=String(job.preview_template_id||'').trim();
     var mode=job.generation_mode==='skeleton'?'skeleton':'creative';
     var ft=mode==='skeleton'?String(job.function_type||'basic'):'basic';
     var refRaw=String(job.ref_image_base64||'').trim();
@@ -505,35 +506,48 @@ function run(job,att){
       if(!maskRaw)return reject(new Error('缺少区域选区掩码'));
       if(!area)return reject(new Error('缺少区域类别'));
     }
-    var baseUrl='',refUrl='',maskUrl='';
-    prog('uploading',5,'正在上传参考图…');
-    uploadData(imgRaw,'agent').then(function(u){
-      baseUrl=u;
-      if(!refRaw)return null;
-      prog('uploading',8,'正在上传参考素材图…');
-      return uploadData(refRaw,'agent-ref').then(function(ru){
-        refUrl=ru;
-        if(!maskRaw)return null;
-        prog('uploading',11,'正在上传选区掩码…');
-        return uploadData(maskRaw,'agent-mask').then(function(mu){maskUrl=mu;});
+    function loadPreviewPrompt(tid,extra){
+      return api('/api/prompt-templates/'+encodeURIComponent(tid),{}).then(function(r){
+        var t=r&&r.data||{};
+        var base=String(t.content||'').trim();
+        if(!base)throw new Error('场景效果预览提示词为空或不可用，请重新调用 get_scene_preview 选择提示词');
+        var full=extra?(base+'\\n'+extra):base;
+        return full.slice(0,9000);
       });
-    }).then(function(){
-      prog('creating',15,'正在创建出图任务…');
-      var body={sceneId:sceneId,imageUrl:baseUrl,generationMode:mode};
-      if(prompt)body.prompt=prompt;
-      if(mode==='skeleton'){
-        if(ft==='style_transfer'){body.styleRefUrl=refUrl;}
-        else if(ft==='material_replace'||ft==='furniture_inlay'){body.materialReplaceMode=area;body.materialRefUrl=refUrl;body.materialMaskImageUrl=maskUrl;}
-      }
-      return api('/api/generation/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-    }).then(function(created){
-      var cd=created&&created.data||{};
-      var g=cd.generation||{};
-      var id=g.id||null;
-      if(!id)throw new Error('创建任务失败：接口未返回任务 ID');
-      var pts=(cd.pointsCost!=null?cd.pointsCost:(g.pointsCost!=null?g.pointsCost:null));
-      prog('pending',22,'已进入出图队列…'+(pts!=null?('（预计消耗 '+pts+' 积分）'):''));
-      return poll(id,prog,pts);
+    }
+    if(previewTid)prog('preview',3,'正在加载场景效果预览提示词…');
+    var promptP=previewTid?loadPreviewPrompt(previewTid,extraPrompt):Promise.resolve(extraPrompt);
+    promptP.then(function(prompt){
+      var baseUrl='',refUrl='',maskUrl='';
+      prog('uploading',5,'正在上传参考图…');
+      return uploadData(imgRaw,'agent').then(function(u){
+        baseUrl=u;
+        if(!refRaw)return null;
+        prog('uploading',8,'正在上传参考素材图…');
+        return uploadData(refRaw,'agent-ref').then(function(ru){
+          refUrl=ru;
+          if(!maskRaw)return null;
+          prog('uploading',11,'正在上传选区掩码…');
+          return uploadData(maskRaw,'agent-mask').then(function(mu){maskUrl=mu;});
+        });
+      }).then(function(){
+        prog('creating',15,'正在创建出图任务…');
+        var body={sceneId:sceneId,imageUrl:baseUrl,generationMode:mode};
+        if(prompt)body.prompt=prompt;
+        if(mode==='skeleton'){
+          if(ft==='style_transfer'){body.styleRefUrl=refUrl;}
+          else if(ft==='material_replace'||ft==='furniture_inlay'){body.materialReplaceMode=area;body.materialRefUrl=refUrl;body.materialMaskImageUrl=maskUrl;}
+        }
+        return api('/api/generation/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      }).then(function(created){
+        var cd=created&&created.data||{};
+        var g=cd.generation||{};
+        var id=g.id||null;
+        if(!id)throw new Error('创建任务失败：接口未返回任务 ID');
+        var pts=(cd.pointsCost!=null?cd.pointsCost:(g.pointsCost!=null?g.pointsCost:null));
+        prog('pending',22,'已进入出图队列…'+(pts!=null?('（预计消耗 '+pts+' 积分）'):''));
+        return poll(id,prog,pts);
+      });
     }).then(function(res){resolve(res);},function(e){reject(e);});
   });
 }
