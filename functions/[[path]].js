@@ -29,7 +29,13 @@ export async function onRequest({ request }) {
   if (request.method === 'GET' && url.pathname === '/__jh_blank') {
     return new Response(BLANK_PAGE_HTML, {
       status: 200,
-      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        // 标记：这是 TRAE 端内弹出的独立窗口（随后会导航到骨架编辑器等页面），
+        // 用于给该窗口的骨架编辑器页补一段「引导只看一次」的脚本。普通浏览器不会带这个 Cookie。
+        'set-cookie': 'jh_trae_popup=1; Path=/; Max-Age=600; SameSite=Lax; Secure; HttpOnly',
+      },
     });
   }
 
@@ -113,10 +119,27 @@ export async function onRequest({ request }) {
   // 永远不存在，导致协议确认 / 新手引导等一次性弹窗每次登录都弹。仅在 iframe 打开 HTML
   // 页面时注入一小段脚本，把这些弹窗在端内默认视为已看过；普通浏览器顶层访问完全不注入。
   const isHtml = (out.get('content-type') || '').toLowerCase().includes('text/html');
-  if (request.method === 'GET' && isHtml && isEmbeddedIframe(request)) {
+  const embedded = isEmbeddedIframe(request);
+  if (request.method === 'GET' && isHtml && embedded) {
     const html = await upstream.text();
-    const next = injectEmbedFlags(html);
+    const next = injectAfterCharset(html, EMBED_FLAG_SCRIPT);
     // 注入后内容与原响应不再一致：去掉压缩/长度/校验相关响应头
+    out.delete('content-encoding');
+    out.delete('content-length');
+    out.delete('etag');
+    return new Response(next, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: out,
+    });
+  }
+
+  // TRAE 端内独立弹窗里的骨架编辑器页（由 /__jh_blank 跳转而来，带 jh_trae_popup Cookie）：
+  // 新手引导只看一次 —— 引导一旦展示出来就把已看过标记写入本次会话的 localStorage。
+  const fromTraePopup = /(?:^|;\s*)jh_trae_popup=1(?:;|$)/.test(request.headers.get('cookie') || '');
+  if (request.method === 'GET' && isHtml && !embedded && fromTraePopup && url.pathname === '/skeleton-editor') {
+    const html = await upstream.text();
+    const next = injectAfterCharset(html, POPUP_TOUR_SCRIPT);
     out.delete('content-encoding');
     out.delete('content-length');
     out.delete('etag');
@@ -135,14 +158,14 @@ export async function onRequest({ request }) {
 }
 
 /**
- * 把端内标记脚本插到 <meta charset> 之后（紧跟 charset，避免影响编码识别）。
+ * 把注入脚本插到 <meta charset> 之后（紧跟 charset，避免影响编码识别）。
  * 位置必须早于页面自己的 CSP meta：CSP meta 只对其后面解析的内容生效，
  * 脚本先执行、再解析到 CSP，因此不会被 script-src 拦。
  */
-function injectEmbedFlags(html) {
+function injectAfterCharset(html, script) {
   const charset = html.match(/<meta[^>]+charset[^>]*>/i);
-  if (charset) return html.replace(charset[0], charset[0] + EMBED_FLAG_SCRIPT);
-  return html.replace(/<head[^>]*>/i, (tag) => tag + EMBED_FLAG_SCRIPT);
+  if (charset) return html.replace(charset[0], charset[0] + script);
+  return html.replace(/<head[^>]*>/i, (tag) => tag + script);
 }
 
 /**
@@ -177,6 +200,20 @@ window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase(
 
 // /__jh_blank 同源占位页（供端内 window.open 的新窗口先落地，随后被应用导航到真实地址）
 const BLANK_PAGE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>极绘AI 加载中…</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0b0d;color:#8b93a7;font:14px system-ui,sans-serif}</style></head><body>正在打开极绘AI…</body></html>';
+
+// 骨架编辑器独立窗口（TRAE 端内弹出）专用：新手引导只看一次。
+// 本地端在用户点「完成 / 跳过 / Esc」时写 localStorage；端内用户常直接关窗口，
+// 这里在引导真正展示出来（页面出现「新手引导」弹层）时立刻补写已看过标记，
+// 同一次 TRAE 会话内再次进入就不会再弹。普通浏览器不注入，行为不变。
+const POPUP_TOUR_SCRIPT = `<script>(function(){try{
+var KEY='jh_skeleton_tour_v1';
+if(localStorage.getItem(KEY)==='1')return;
+var done=false;var obs=null;
+var mark=function(){if(done)return;done=true;try{localStorage.setItem(KEY,'1');}catch(e){}if(obs){try{obs.disconnect();}catch(e){}}};
+var check=function(){try{if(document.querySelector('[role="dialog"][aria-label="新手引导"]'))mark();}catch(e){}};
+if(typeof MutationObserver!=='undefined'){try{obs=new MutationObserver(check);obs.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}
+var n=0;var t=setInterval(function(){check();if(done||++n>60)clearInterval(t);},500);
+}catch(e){}})();<\/script>`;
 
 function rewriteSetCookie(out, upstream) {
   let cookies = [];
