@@ -206,6 +206,18 @@ var prefixes=['create_primary_guide_seen_v1_','jihui_beta_round2_welcome_v2_'];
 var get=Storage.prototype.getItem;
 Storage.prototype.getItem=function(k){if(typeof k==='string'){if(Object.prototype.hasOwnProperty.call(exact,k))return exact[k];for(var i=0;i<prefixes.length;i++){if(k.indexOf(prefixes[i])===0)return '1';}}return get.apply(this,arguments);};
 for(var key in exact){try{localStorage.setItem(key,exact[key]);}catch(e){}}
+var RT='jihui_refresh_token';
+function readCK(){try{var cs=String(document.cookie||'').split(';');for(var i=0;i<cs.length;i++){var p=cs[i].trim();if(p.indexOf('jh_rt=')===0)return decodeURIComponent(p.slice(6))||'';}}catch(e){}return '';}
+function writeCK(v){try{if(v)document.cookie='jh_rt='+encodeURIComponent(v)+'; Path=/; Max-Age=604800; SameSite=None; Secure';else document.cookie='jh_rt=; Path=/; Max-Age=0; SameSite=None; Secure';}catch(e){}}
+function writeLS(v){try{if(v)localStorage.setItem('jh_rt_backup',v);else localStorage.removeItem('jh_rt_backup');}catch(e){}}
+var setI=Storage.prototype.setItem,remI=Storage.prototype.removeItem;
+Storage.prototype.setItem=function(k,v){var r=setI.apply(this,arguments);try{if(k===RT){var ss=false;try{ss=(this===sessionStorage);}catch(e){}if(ss){var s=String(v||'');if(s){writeCK(s);writeLS(s);}}}}catch(e){}return r;};
+Storage.prototype.removeItem=function(k){var r=remI.apply(this,arguments);try{if(k===RT){var ss=false;try{ss=(this===sessionStorage);}catch(e){}if(ss){writeCK('');writeLS('');}}}catch(e){}return r;};
+try{
+var curRT=sessionStorage.getItem(RT);
+if(!curRT){var bk=readCK();if(!bk)bk=localStorage.getItem('jh_rt_backup')||'';if(bk){setI.call(sessionStorage,RT,bk);writeCK(bk);}}
+else{writeCK(curRT);writeLS(curRT);}
+}catch(e){}
 var open=window.open;
 window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase();if(s===''||s==='about:blank'){var sw=(window.screen&&window.screen.availWidth)||1280,sh=(window.screen&&window.screen.availHeight)||800;var ff='width='+sw+',height='+sh+',left=0,top=0,resizable=yes';var w=open.call(window,window.location.origin+'/__jh_blank',t||'_blank',ff);try{if(w){w.moveTo(0,0);w.resizeTo(sw,sh);}}catch(e){}return w;}}catch(e){}return open.apply(window,arguments);};
 }catch(e){}})();<\/script>`;
@@ -319,6 +331,21 @@ function b64ToBytes(b64){
   var bin=atob(s);var n=bin.length;var u=new Uint8Array(n);for(var x=0;x<n;x++)u[x]=bin.charCodeAt(x);return u;
 }
 function mimeOf(b64){var m=/^data:([^;,]+)/i.exec(String(b64||''));return m?m[1].toLowerCase():'image/png';}
+function uploadData(raw,nameBase){
+  if(!raw)return Promise.reject(new Error('缺少图片数据'));
+  var mime=mimeOf(raw);
+  var ext=mime.indexOf('jpeg')>=0||mime.indexOf('jpg')>=0?'jpg':(mime.indexOf('webp')>=0?'webp':'png');
+  var bytes;try{bytes=b64ToBytes(raw);}catch(e1){return Promise.reject(new Error('图片 base64 解码失败'));}
+  if(!bytes.length)return Promise.reject(new Error('图片为空'));
+  if(bytes.length>10*1024*1024)return Promise.reject(new Error('图片超过 10MB 上限'));
+  var blob=new Blob([bytes],{type:'image/'+(ext==='jpg'?'jpeg':ext)});
+  var fd=new FormData();fd.append('file',blob,nameBase+'.'+ext);fd.append('extension',ext);fd.append('dir','source');
+  return api('/api/generation/upload',{method:'POST',body:fd}).then(function(up){
+    var d=up&&up.data||{};
+    if(!d.url)throw new Error('图片上传失败：接口未返回地址');
+    return d.url;
+  });
+}
 /* 卡片沙箱（trae-mcp-app://）里 <img> 请求无法携带登录 Cookie/Authorization，直接给图片地址会一直加载失败。
    这里在主界面用已登录会话把结果图（优先 1280 预览变体）取回并转成 data URL 随任务结果回传卡片显示。 */
 function grabImage(res){
@@ -378,22 +405,39 @@ function run(job,att){
     var sceneId=String(job.scene_id||'').trim();
     var imgRaw=String(job.image_base64||'').trim();
     var prompt=job.prompt?String(job.prompt).trim():'';
+    var mode=job.generation_mode==='skeleton'?'skeleton':'creative';
+    var ft=mode==='skeleton'?String(job.function_type||'basic'):'basic';
+    var refRaw=String(job.ref_image_base64||'').trim();
+    var maskRaw=String(job.mask_image_base64||'').trim();
+    var area=String(job.material_replace_mode||'').trim();
     if(!sceneId)return reject(new Error('缺少场景模板 scene_id'));
     if(!imgRaw)return reject(new Error('缺少参考图片'));
-    var mime=mimeOf(imgRaw);
-    var ext=mime.indexOf('jpeg')>=0||mime.indexOf('jpg')>=0?'jpg':(mime.indexOf('webp')>=0?'webp':'png');
+    if(mode==='skeleton'&&ft==='style_transfer'&&!refRaw)return reject(new Error('缺少风格参考图'));
+    if(mode==='skeleton'&&(ft==='material_replace'||ft==='furniture_inlay')){
+      if(!refRaw)return reject(new Error('缺少参考素材图'));
+      if(!maskRaw)return reject(new Error('缺少区域选区掩码'));
+      if(!area)return reject(new Error('缺少区域类别'));
+    }
+    var baseUrl='',refUrl='',maskUrl='';
     prog('uploading',5,'正在上传参考图…');
-    var bytes;try{bytes=b64ToBytes(imgRaw);}catch(e1){return reject(new Error('图片 base64 解码失败'));}
-    if(!bytes.length)return reject(new Error('图片为空'));
-    if(bytes.length>10*1024*1024)return reject(new Error('图片超过 10MB 上限'));
-    var blob=new Blob([bytes],{type:'image/'+(ext==='jpg'?'jpeg':ext)});
-    var fd=new FormData();fd.append('file',blob,'agent.'+ext);fd.append('extension',ext);fd.append('dir','source');
-    api('/api/generation/upload',{method:'POST',body:fd}).then(function(up){
-      var d=up&&up.data||{};
-      if(!d.url)throw new Error('图片上传失败：接口未返回地址');
+    uploadData(imgRaw,'agent').then(function(u){
+      baseUrl=u;
+      if(!refRaw)return null;
+      prog('uploading',8,'正在上传参考素材图…');
+      return uploadData(refRaw,'agent-ref').then(function(ru){
+        refUrl=ru;
+        if(!maskRaw)return null;
+        prog('uploading',11,'正在上传选区掩码…');
+        return uploadData(maskRaw,'agent-mask').then(function(mu){maskUrl=mu;});
+      });
+    }).then(function(){
       prog('creating',15,'正在创建出图任务…');
-      var body={sceneId:sceneId,imageUrl:d.url,generationMode:'creative'};
+      var body={sceneId:sceneId,imageUrl:baseUrl,generationMode:mode};
       if(prompt)body.prompt=prompt;
+      if(mode==='skeleton'){
+        if(ft==='style_transfer'){body.styleRefUrl=refUrl;}
+        else if(ft==='material_replace'||ft==='furniture_inlay'){body.materialReplaceMode=area;body.materialRefUrl=refUrl;body.materialMaskImageUrl=maskUrl;}
+      }
       return api('/api/generation/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
     }).then(function(created){
       var cd=created&&created.data||{};
