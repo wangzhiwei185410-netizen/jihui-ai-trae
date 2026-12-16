@@ -39,6 +39,18 @@ export async function onRequest({ request }) {
     });
   }
 
+  // 对话出图卡片 ↔ 已登录主界面 的同源桥页（pages.dev 源）：只做 BroadcastChannel 转发，不落任何数据。
+  // 被 MCP 出图卡片以隐藏 iframe 加载；同源（pages.dev）才能与主界面 iframe 用 BroadcastChannel 通信。
+  if (request.method === 'GET' && url.pathname === '/__jh_agent_bridge.html') {
+    return new Response(BRIDGE_PAGE_HTML, {
+      status: 200,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      },
+    });
+  }
+
   if (request.method === 'OPTIONS') {
     const headers = new Headers();
     if (corsOk) {
@@ -122,7 +134,7 @@ export async function onRequest({ request }) {
   const embedded = isEmbeddedIframe(request);
   if (request.method === 'GET' && isHtml && embedded) {
     const html = await upstream.text();
-    const next = injectAfterCharset(html, EMBED_FLAG_SCRIPT);
+    const next = injectAfterCharset(html, EMBED_FLAG_SCRIPT + AGENT_BRIDGE_SCRIPT);
     // 注入后内容与原响应不再一致：去掉压缩/长度/校验相关响应头
     out.delete('content-encoding');
     out.delete('content-length');
@@ -200,6 +212,141 @@ window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase(
 
 // /__jh_blank 同源占位页（供端内 window.open 的新窗口先落地，随后被应用导航到真实地址）
 const BLANK_PAGE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>极绘AI 加载中…</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0b0d;color:#8b93a7;font:14px system-ui,sans-serif}</style></head><body>正在打开极绘AI…</body></html>';
+
+// 对话出图卡片 ↔ 已登录主界面 的同源桥页（pages.dev 源）：只做 BroadcastChannel 转发，不落任何数据。
+const BRIDGE_PAGE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>bridge</title></head><body><script>(function(){try{var bc=null;try{bc=new BroadcastChannel(\'jh-agent-v1\');}catch(e){}window.addEventListener(\'message\',function(ev){var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!==\'card\')return;if(bc){try{bc.postMessage(d);}catch(e){}}});if(bc){bc.onmessage=function(ev){var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!==\'exec\')return;try{window.parent.postMessage(d,\'*\');}catch(e){}};}}catch(e){}})();<\/script></body></html>';
+
+/**
+ * 端内主界面执行器：让「TRAE 对话里 Agent 的 generate_image 出图任务」在已登录的主界面 iframe 里执行。
+ *
+ * 链路：工具卡片（sandbox）→ 桥页(iframe, pages.dev) → BroadcastChannel → 本脚本（已登录主界面 iframe）
+ *   - 登录凭据：只在本页内存里旁路记录页面自身 fetch 发出的 Bearer 令牌，不落地、不外传；
+ *   - 出图请求：直接调极绘AI 本身的公开接口（上传 → 创建 → 轮询），与页面手动出图同一套；
+ *   - 按 jobId 去重，避免卡片重发导致重复扣积分。
+ */
+const AGENT_BRIDGE_SCRIPT = `<script>(function(){try{
+if(window.__jhAgentBC)return;window.__jhAgentBC=true;
+var tk=null;
+if(typeof window.fetch==='function'&&!window.__jhTokenHook){
+  window.__jhTokenHook=true;
+  var origFetch=window.fetch;
+  window.fetch=function(input,init){
+    try{
+      var h=init&&init.headers,a=null;
+      if(h){
+        if(typeof h.get==='function')a=h.get('Authorization')||h.get('authorization');
+        else if(Array.isArray(h)){for(var i=0;i<h.length;i++){if(String(h[i][0]).toLowerCase()==='authorization')a=h[i][1];}}
+        else{a=h.Authorization||h.authorization||null;}
+      }
+      if(typeof a==='string'){var m=/^Bearer\\s+(\\S+)/i.exec(a);if(m)tk=m[1];}
+    }catch(e){}
+    return origFetch.apply(this,arguments);
+  };
+}
+if(typeof BroadcastChannel==='undefined')return;
+var bc=new BroadcastChannel('jh-agent-v1');
+function post(o){try{o.__jh=1;o.from='exec';bc.postMessage(o);}catch(e){}}
+function errMsg(e){return(e&&e.message)?e.message:String(e||'未知错误');}
+function abs(u){if(!u)return u;var s=String(u);if(/^https?:\\/\\//i.test(s)||s.indexOf('data:')===0)return s;return location.origin+(s.charAt(0)==='/'?'':'/')+s;}
+function api(p,opts){
+  opts=opts||{};
+  var h={};var src=opts.headers||{};for(var k in src){h[k]=src[k];}
+  if(tk)h['Authorization']='Bearer '+tk;
+  if(String(opts.method||'GET').toUpperCase()!=='GET')h['X-Requested-With']='XMLHttpRequest';
+  var cfg={method:opts.method||'GET',headers:h,credentials:'include'};
+  if(opts.body!==undefined)cfg.body=opts.body;
+  return fetch(p,cfg).then(function(r){
+    return r.text().then(function(t){
+      var j=null;try{j=t?JSON.parse(t):{};}catch(e){j={code:r.status,message:'响应解析失败（HTTP '+r.status+'）'};}
+      var codeNum=Number(j&&j.code);
+      if(!r.ok||(isFinite(codeNum)&&codeNum>=400)||j===null){var err=new Error((j&&j.message)||('请求失败（HTTP '+r.status+'）'));err.code=(j&&j.code)||r.status;throw err;}
+      return j;
+    });
+  });
+}
+function b64ToBytes(b64){
+  var s=String(b64||'');var i=s.indexOf(',');if(s.indexOf('data:')===0&&i>0)s=s.slice(i+1);
+  s=s.replace(/\\s+/g,'');
+  var bin=atob(s);var n=bin.length;var u=new Uint8Array(n);for(var x=0;x<n;x++)u[x]=bin.charCodeAt(x);return u;
+}
+function mimeOf(b64){var m=/^data:([^;,]+)/i.exec(String(b64||''));return m?m[1].toLowerCase():'image/png';}
+function poll(id,prog,pts){
+  var started=Date.now();var last=-1;
+  return new Promise(function(resolve,reject){
+    function tick(){
+      if(Date.now()-started>6*60*1000){return reject(new Error('出图超时（6 分钟未完成），可稍后在极绘AI「我的作品」查看'));}
+      api('/api/generation/status/'+encodeURIComponent(id),{}).then(function(r){
+        var d=r&&r.data||{};
+        var st=String(d.status||'');
+        if(st==='success'||st==='completed'){
+          var imgs=[];if(Array.isArray(d.images)){for(var i=0;i<d.images.length;i++){var it=d.images[i];if(it&&it.imageUrl)imgs.push(it.imageUrl);}}
+          if(!imgs.length&&d.imageUrl)imgs.push(d.imageUrl);
+          var pv=d.previewUrl||('/api/generation/'+encodeURIComponent(id)+'/preview');
+          return resolve({id:id,previewUrl:abs(pv),images:imgs.map(abs),pointsCost:(d.pointsCost!=null?d.pointsCost:pts)});
+        }
+        if(st==='failed'||st==='cancelled'||st==='timeout'){return reject(new Error(d.errorMessage||('出图失败（'+st+'）')));}
+        var pct=typeof d.progress==='number'?d.progress:0;
+        var p=st==='processing'?Math.max(35,Math.min(95,pct||40)):(st==='pending'?22:30);
+        if(p!==last){last=p;prog(st||'processing',p,st==='processing'?('正在生成效果图'+(pct?(' '+pct+'%'):'')+'…'):'排队中…');}
+        setTimeout(tick,2500);
+      },function(){setTimeout(tick,3000);});
+    }
+    setTimeout(tick,1200);
+  });
+}
+function run(job){
+  var jid=String(job.id||'');
+  function prog(st,pct,msg){post({type:'progress',jobId:jid,status:st,percent:pct||0,message:msg||''});}
+  return new Promise(function(resolve,reject){
+    if(!tk){var e0=new Error('极绘AI 未登录或登录已失效，请先在主界面登录');e0.code='NO_AUTH';return reject(e0);}
+    var sceneId=String(job.scene_id||'').trim();
+    var imgRaw=String(job.image_base64||'').trim();
+    var prompt=job.prompt?String(job.prompt).trim():'';
+    if(!sceneId)return reject(new Error('缺少场景模板 scene_id'));
+    if(!imgRaw)return reject(new Error('缺少参考图片'));
+    var mime=mimeOf(imgRaw);
+    var ext=mime.indexOf('jpeg')>=0||mime.indexOf('jpg')>=0?'jpg':(mime.indexOf('webp')>=0?'webp':'png');
+    prog('uploading',5,'正在上传参考图…');
+    var bytes;try{bytes=b64ToBytes(imgRaw);}catch(e1){return reject(new Error('图片 base64 解码失败'));}
+    if(!bytes.length)return reject(new Error('图片为空'));
+    if(bytes.length>10*1024*1024)return reject(new Error('图片超过 10MB 上限'));
+    var blob=new Blob([bytes],{type:'image/'+(ext==='jpg'?'jpeg':ext)});
+    var fd=new FormData();fd.append('file',blob,'agent.'+ext);fd.append('extension',ext);fd.append('dir','source');
+    api('/api/generation/upload',{method:'POST',body:fd}).then(function(up){
+      var d=up&&up.data||{};
+      if(!d.url)throw new Error('图片上传失败：接口未返回地址');
+      prog('creating',15,'正在创建出图任务…');
+      var body={sceneId:sceneId,imageUrl:d.url,generationMode:'creative'};
+      if(prompt)body.prompt=prompt;
+      return api('/api/generation/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    }).then(function(created){
+      var cd=created&&created.data||{};
+      var g=cd.generation||{};
+      var id=g.id||null;
+      if(!id)throw new Error('创建任务失败：接口未返回任务 ID');
+      var pts=(cd.pointsCost!=null?cd.pointsCost:(g.pointsCost!=null?g.pointsCost:null));
+      prog('pending',22,'已进入出图队列…'+(pts!=null?('（预计消耗 '+pts+' 积分）'):''));
+      return poll(id,prog,pts);
+    }).then(function(res){resolve(res);},function(e){reject(e);});
+  });
+}
+var seen={};var running=false;
+function handleJob(job){
+  var jid=String(job&&job.id||'');
+  if(!jid||seen[jid])return;
+  seen[jid]=1;
+  if(running){post({type:'error',jobId:jid,message:'上一条出图任务还在进行中，请等它完成后再试'});return;}
+  running=true;
+  run(job).then(function(res){running=false;var o={type:'done',jobId:jid};for(var k in res)o[k]=res[k];post(o);},function(e){running=false;post({type:'error',jobId:jid,code:(e&&e.code)||'FAIL',message:errMsg(e)});});
+}
+bc.onmessage=function(ev){
+  var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!=='card')return;
+  if(d.type==='ping'){post({type:'alive',hasToken:!!tk});return;}
+  if(d.type==='job'){handleJob(d.job||{});return;}
+};
+post({type:'alive',hasToken:!!tk});
+setInterval(function(){post({type:'alive',hasToken:!!tk});},10000);
+}catch(e){}})();<\/script>`;
 
 // 骨架编辑器独立窗口（TRAE 端内弹出）专用：新手引导只看一次。
 // 本地端在用户点「完成 / 跳过 / Esc」时写 localStorage；端内用户常直接关窗口，
