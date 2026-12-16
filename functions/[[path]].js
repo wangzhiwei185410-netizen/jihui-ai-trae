@@ -195,7 +195,7 @@ var get=Storage.prototype.getItem;
 Storage.prototype.getItem=function(k){if(typeof k==='string'){if(Object.prototype.hasOwnProperty.call(exact,k))return exact[k];for(var i=0;i<prefixes.length;i++){if(k.indexOf(prefixes[i])===0)return '1';}}return get.apply(this,arguments);};
 for(var key in exact){try{localStorage.setItem(key,exact[key]);}catch(e){}}
 var open=window.open;
-window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase();if(s===''||s==='about:blank'){return open.call(window,window.location.origin+'/__jh_blank',t||'_blank',f);}}catch(e){}return open.apply(window,arguments);};
+window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase();if(s===''||s==='about:blank'){var sw=(window.screen&&window.screen.availWidth)||1280,sh=(window.screen&&window.screen.availHeight)||800;var ff='width='+sw+',height='+sh+',left=0,top=0,resizable=yes';var w=open.call(window,window.location.origin+'/__jh_blank',t||'_blank',ff);try{if(w){w.moveTo(0,0);w.resizeTo(sw,sh);}}catch(e){}return w;}}catch(e){}return open.apply(window,arguments);};
 }catch(e){}})();<\/script>`;
 
 // /__jh_blank 同源占位页（供端内 window.open 的新窗口先落地，随后被应用导航到真实地址）
