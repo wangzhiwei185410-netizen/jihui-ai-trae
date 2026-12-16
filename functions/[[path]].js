@@ -1,19 +1,15 @@
 /**
  * 极绘AI · Cloudflare Pages 反向代理
- * https://jihui-ai-trae.pages.dev/*  →  http://124.223.211.125/*
- * 只做请求转发与必要响应头修正，不改源站任何代码、配置、数据。
+ *
+ * 链路：浏览器 → https://jihui-ai-trae.pages.dev → Cloudflare Tunnel → 服务器 127.0.0.1:80
+ * 走隧道的原因：腾讯云对未备案域名的 80 端口请求做 EdgeOne 拦截，直连反代不可行。
  */
 
-// Cloudflare Workers 不允许直接 fetch 裸 IP（会被拦成 403 error code 1003），
-// 所以用 sslip.io 这种「把 IP 写进域名」的公共 DNS，它固定解析到 124.223.211.125。
-const ORIGIN = 'http://124.223.211.125.sslip.io';
-
-// 回源时把 Host 改回 IP：腾讯云对「非备案域名的 80 端口请求」会 302 跳转拦截页，
-// 而用 IP 作为 Host 不会被拦（这也正是你现在直接访问 IP 能打开的原因）。
-const ORIGIN_HOST = '124.223.211.125';
+// 隧道地址（quick tunnel，进程重启后会变；变了只改这一行）
+const ORIGIN = 'https://preston-checklist-wedding-voip.trycloudflare.com';
 
 // TRAE 内置浏览器打开应用时是 iframe，源站默认禁止被嵌套，这里放开。
-// 如果哪天不需要被内嵌，把 true 改成 false 即可恢复源站限制。
+// 不需要被内嵌时改 false，立即恢复源站的严格限制。
 const ALLOW_IFRAME_EMBED = true;
 
 const HOP_BY_HOP = ['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade'];
@@ -21,12 +17,18 @@ const HOP_BY_HOP = ['connection','keep-alive','proxy-authenticate','proxy-author
 export async function onRequest({ request }) {
   const url = new URL(request.url);
   const origin = request.headers.get('Origin');
+  const corsOk = origin === url.origin;
 
   if (request.method === 'OPTIONS') {
-    const headers = corsHeaders(origin);
-    headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    headers.set('Access-Control-Allow-Headers', request.headers.get('Access-Control-Request-Headers') || 'content-type, authorization');
-    headers.set('Access-Control-Max-Age', '86400');
+    const headers = new Headers();
+    if (corsOk) {
+      headers.set('Access-Control-Allow-Origin', origin);
+      headers.set('Access-Control-Allow-Credentials', 'true');
+      headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      headers.set('Access-Control-Allow-Headers', request.headers.get('Access-Control-Request-Headers') || 'content-type, authorization');
+      headers.set('Access-Control-Max-Age', '86400');
+      headers.set('vary', 'Origin');
+    }
     return new Response(null, { status: 204, headers });
   }
 
@@ -40,7 +42,6 @@ export async function onRequest({ request }) {
   }
   headers.set('X-Forwarded-Proto', 'https');
   headers.set('X-Forwarded-Host', url.host);
-  headers.set('Host', ORIGIN_HOST);
   const clientIp = request.headers.get('cf-connecting-ip');
   if (clientIp) headers.set('X-Forwarded-For', clientIp);
 
@@ -79,27 +80,22 @@ export async function onRequest({ request }) {
     out.set('location', url.origin + location.slice(ORIGIN.length));
   }
 
-  if (origin) {
+  if (corsOk) {
     out.set('Access-Control-Allow-Origin', origin);
     out.set('Access-Control-Allow-Credentials', 'true');
     const vary = out.get('vary');
     if (!vary) out.set('vary', 'Origin');
     else if (!/\borigin\b/i.test(vary)) out.set('vary', vary + ', Origin');
-  }
-
-  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
-}
-
-function corsHeaders(origin) {
-  const headers = new Headers();
-  if (origin) {
-    headers.set('Access-Control-Allow-Origin', origin);
-    headers.set('Access-Control-Allow-Credentials', 'true');
-    headers.set('vary', 'Origin');
   } else {
-    headers.set('Access-Control-Allow-Origin', '*');
+    out.delete('access-control-allow-origin');
+    out.delete('access-control-allow-credentials');
   }
-  return headers;
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: out,
+  });
 }
 
 function rewriteSetCookie(out, upstream) {
