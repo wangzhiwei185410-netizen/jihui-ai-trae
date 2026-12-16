@@ -23,6 +23,16 @@ export async function onRequest({ request }) {
   // 只有本站自己被允许跨域，其它站点一律拿不到读取权限
   const corsOk = origin === url.origin;
 
+  // TRAE 端内新窗口占位页：宿主只放行 http(s) 新窗口，about:blank 会被拒；
+  // 端内注入脚本把 window.open('about:blank') 改成打开这个同源空白页，
+  // 应用随后会用它自己的票据把该窗口导航到真实地址。不经过源站。
+  if (request.method === 'GET' && url.pathname === '/__jh_blank') {
+    return new Response(BLANK_PAGE_HTML, {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+    });
+  }
+
   if (request.method === 'OPTIONS') {
     const headers = new Headers();
     if (corsOk) {
@@ -147,8 +157,12 @@ function isEmbeddedIframe(request) {
 }
 
 /**
- * 端内 iframe 注入脚本：这些「已看过」标记放行一次性的协议确认 / 引导教程弹窗。
- * 只覆盖这些只读判断用的 key，其余 localStorage 行为不受影响。
+ * 端内 iframe 注入脚本：
+ * 1) 这些「已看过」标记放行一次性的协议确认 / 引导教程弹窗；
+ * 2) window.open('about:blank') 改成打开同源空白页 /__jh_blank：
+ *    TRAE 宿主只放行 http(s) 新窗口，about:blank 会被拒（导致骨架编辑器 / 谈单库 / 方案册
+ *    退回同标签跳转）；换成 https 占位页后宿主放行，应用随后会用票据把该窗口导航到真实地址。
+ * 只覆盖上述行为，其余 localStorage / window.open 行为不受影响。
  */
 const EMBED_FLAG_SCRIPT = `<script>(function(){try{
 if(window.__jhEmbedPatched)return;window.__jhEmbedPatched=true;
@@ -157,7 +171,12 @@ var prefixes=['create_primary_guide_seen_v1_','jihui_beta_round2_welcome_v2_'];
 var get=Storage.prototype.getItem;
 Storage.prototype.getItem=function(k){if(typeof k==='string'){if(Object.prototype.hasOwnProperty.call(exact,k))return exact[k];for(var i=0;i<prefixes.length;i++){if(k.indexOf(prefixes[i])===0)return '1';}}return get.apply(this,arguments);};
 for(var key in exact){try{localStorage.setItem(key,exact[key]);}catch(e){}}
+var open=window.open;
+window.open=function(u,t,f){try{var s=(u==null?'':String(u)).trim().toLowerCase();if(s===''||s==='about:blank'){return open.call(window,window.location.origin+'/__jh_blank',t||'_blank',f);}}catch(e){}return open.apply(window,arguments);};
 }catch(e){}})();<\/script>`;
+
+// /__jh_blank 同源占位页（供端内 window.open 的新窗口先落地，随后被应用导航到真实地址）
+const BLANK_PAGE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>极绘AI 加载中…</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0b0d;color:#8b93a7;font:14px system-ui,sans-serif}</style></head><body>正在打开极绘AI…</body></html>';
 
 function rewriteSetCookie(out, upstream) {
   let cookies = [];
