@@ -1070,6 +1070,23 @@ function run(job,att){
       },function(e){reject(e);});
       return;
     }
+    /* 3D 空间骨架：进入骨架编辑器页面（不修改任何数据） */
+    if(kind==='skeleton_open_editor'){
+      var openPid=String(job.skeleton_project_id||'').trim();
+      prog('opening',20,'正在打开 3D 空间骨架编辑器…');
+      skEnsureEditor(openPid).then(function(st){
+        if(!st.ok){reject(new Error(st.error||'未能打开 3D 空间骨架编辑器'));return;}
+        var cid=skLast();
+        if(!cid){resolve({data:{project_id:null,name:'',walls:0,openings:0,rooms:0,viewpoints:0}});return;}
+        return skFetchProject(cid).then(function(p){
+          var sd=p.skeletonData||{};var vp=Array.isArray(p.viewpoints)?p.viewpoints:[];
+          resolve({data:{project_id:p.id,name:p.name||'',walls:Array.isArray(sd.walls)?sd.walls.length:0,openings:Array.isArray(sd.openings)?sd.openings.length:0,rooms:Array.isArray(sd.rooms)?sd.rooms.length:0,viewpoints:vp.length}});
+        },function(){
+          resolve({data:{project_id:cid,name:'',walls:0,openings:0,rooms:0,viewpoints:0}});
+        });
+      },function(e){reject(e);});
+      return;
+    }
     /* 3D 空间骨架：DXF 导入（空白户型框架 / 方案户型框架） */
     if(kind==='skeleton_dxf_import'){
       skRunImport(job,prog).then(function(res){resolve(res);},function(e){reject(e);});
