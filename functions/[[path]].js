@@ -322,7 +322,7 @@ if(typeof window.fetch==='function'&&!window.__jhTokenHook){
   var origFetch=window.fetch;
   window.fetch=function(input,init){
     try{
-      var h=init&&init.headers,a=null,f=null;
+      var h=(init&&init.headers)||((input&&typeof input!=='string'&&input.headers)||null),a=null,f=null;
       if(h){
         if(typeof h.get==='function'){a=h.get('Authorization')||h.get('authorization');f=h.get('X-Device-Fingerprint')||h.get('x-device-fingerprint');}
         else if(Array.isArray(h)){for(var i=0;i<h.length;i++){var kn=String(h[i][0]).toLowerCase();if(kn==='authorization')a=h[i][1];else if(kn==='x-device-fingerprint')f=h[i][1];}}
@@ -341,7 +341,7 @@ function curFp(){
 function post(o){try{o.__jh=1;o.from='exec';fetch(RELAY+'/status',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)}).catch(function(){});}catch(e){}}
 function errMsg(e){return(e&&e.message)?e.message:String(e||'未知错误');}
 function abs(u){if(!u)return u;var s=String(u);if(/^https?:\\/\\//i.test(s)||s.indexOf('data:')===0)return s;return location.origin+(s.charAt(0)==='/'?'':'/')+s;}
-function api(p,opts){
+function apiOnce(p,opts){
   opts=opts||{};
   var h={};var src=opts.headers||{};for(var k in src){h[k]=src[k];}
   if(tk)h['Authorization']='Bearer '+tk;
@@ -353,9 +353,60 @@ function api(p,opts){
     return r.text().then(function(t){
       var j=null;try{j=t?JSON.parse(t):{};}catch(e){j={code:r.status,message:'响应解析失败（HTTP '+r.status+'）'};}
       var codeNum=Number(j&&j.code);
-      if(!r.ok||(isFinite(codeNum)&&codeNum>=400)||j===null){var err=new Error((j&&j.message)||('请求失败（HTTP '+r.status+'）'));err.code=(j&&j.code)||r.status;throw err;}
+      if(!r.ok||(isFinite(codeNum)&&codeNum>=400)||j===null){var err=new Error((j&&j.message)||('请求失败（HTTP '+r.status+'）'));err.code=(j&&j.code)||r.status;err.status=r.status;throw err;}
       return j;
     });
+  });
+}
+function is401(e){return !!e&&(e.status===401||e.code===401||e.code==='UNAUTHORIZED'||e.code==='TOKEN_EXPIRED');}
+/* 令牌恰好到期时：复用本标签页 refresh token 走应用同一套 /api/auth/refresh 静默续期
+   （不会让用户重新登录/验证，也不改变应用登录态；新 refresh token 回写本标签页 sessionStorage） */
+function refreshSession(){
+  return new Promise(function(resolve){
+    try{
+      var rt=null;try{rt=sessionStorage.getItem('jihui_refresh_token');}catch(e0){}
+      if(!rt){resolve(false);return;}
+      fetch('/api/auth/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({refreshToken:rt})}).then(function(r){
+        if(!r.ok){resolve(false);return;}
+        r.json().then(function(j){
+          var d=j&&j.data||{};
+          if(d.token){
+            tk=d.token;
+            try{if(d.refreshToken)sessionStorage.setItem('jihui_refresh_token',d.refreshToken);}catch(e1){}
+            resolve(true);
+          }else resolve(false);
+        }).catch(function(){resolve(false);});
+      }).catch(function(){resolve(false);});
+    }catch(e){resolve(false);}
+  });
+}
+function api(p,opts){
+  opts=opts||{};
+  return apiOnce(p,opts).catch(function(e){
+    if(!is401(e))throw e;
+    // 先等 250ms：应用自身的并发请求通常会触发自动刷新并把新令牌带到 fetch 头上
+    return new Promise(function(r){setTimeout(r,250);}).then(function(){
+      return apiOnce(p,opts).catch(function(e2){
+        if(!is401(e2))throw e2;
+        return refreshSession().then(function(ok){
+          if(!ok)throw e2;
+          return apiOnce(p,opts);
+        });
+      });
+    });
+  });
+}
+/* 主界面已登录、但本帧还没捕获到 Bearer（如刚刷新、页面还没发起带鉴权的请求）时：
+   等页面自己的请求把令牌带出来，不额外做登录校验/不让用户重复登录 */
+function ensureTk(){
+  if(tk)return Promise.resolve(true);
+  return new Promise(function(resolve){
+    var t0=Date.now();
+    (function tick(){
+      if(tk){resolve(true);return;}
+      if(Date.now()-t0>2500){resolve(false);return;}
+      setTimeout(tick,60);
+    })();
   });
 }
 function b64ToBytes(b64){
@@ -492,7 +543,7 @@ function grabImage(res){
 var SK_LAST_KEY='jihui:skeleton:last-project';
 var SK_PHASES=[['正在导出线稿','exporting'],['正在上传线稿','uploading'],['正在校验积分','precheck'],['正在提交生成任务','submitting'],['正在生成，请稍候','polling'],['部分机位生成完成','partial'],['生成完成','done'],['生成失败','failed']];
 function skSleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
-function skWait(fn,timeout,interval){return new Promise(function(resolve){var t0=Date.now();function tick(){var v=null;try{v=fn();}catch(e){}if(v){resolve(v);return;}if(Date.now()-t0>=timeout){resolve(null);return;}setTimeout(tick,interval||220);}tick();});}
+function skWait(fn,timeout,interval){return new Promise(function(resolve){var t0=Date.now();function tick(){var v=null;try{v=fn();}catch(e){}if(v){resolve(v);return;}if(Date.now()-t0>=timeout){resolve(null);return;}setTimeout(tick,interval||70);}tick();});}
 function skVisible(el){try{if(!el)return false;if(el.isConnected===false)return false;if(typeof el.getBoundingClientRect==='function'){var r=el.getBoundingClientRect();if(!r||r.width<=0||r.height<=0)return false;}if(window.getComputedStyle){var cs=window.getComputedStyle(el);if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.opacity==='0'))return false;}return true;}catch(e){return false;}}
 function skButtons(){var out=[];try{var l=document.querySelectorAll('button');for(var i=0;i<l.length;i++)out.push(l[i]);}catch(e){}return out;}
 function skNorm(s){return String(s||'').replace(/[\\s\\u3000]+/g,' ').trim();}
@@ -513,7 +564,7 @@ function skSwitchProject(projectId){
     if(!target)throw new Error('未找到指定的骨架项目（'+projectId+'），请先调用 list_skeleton_projects 查看可用项目');
     var name=String(target.name||'');
     if(skBodyText().indexOf('我的骨架项目')<0){var openBtn=skAria('项目与模板');if(openBtn)skClick(openBtn);}
-    return skWait(function(){return skBodyText().indexOf('我的骨架项目')>=0?true:null;},5000,200).then(function(ok){
+    return skWait(function(){return skBodyText().indexOf('我的骨架项目')>=0?true:null;},5000,80).then(function(ok){
       if(!ok)throw new Error('未能打开项目列表，无法切换到骨架项目「'+(name||projectId)+'」');
       return skWait(function(){
         var bs=skButtons();
@@ -522,11 +573,11 @@ function skSwitchProject(projectId){
           if(name&&t.indexOf(name)>=0&&t.indexOf('个机位')>=0&&skVisible(bs[k]))return bs[k];
         }
         return null;
-      },5000,200);
+      },5000,80);
     }).then(function(row){
       if(!row)throw new Error('项目列表中未找到骨架项目「'+(name||projectId)+'」');
       skClick(row);
-      return skWait(function(){return skLast()===projectId?true:null;},8000,200);
+      return skWait(function(){return skLast()===projectId?true:null;},8000,70);
     }).then(function(ok){if(!ok)throw new Error('切换到骨架项目「'+(name||projectId)+'」超时');return {ok:true};});
   }).catch(function(e){return {ok:false,error:errMsg(e)};});
 }
@@ -545,10 +596,10 @@ function skEnsureEditor(projectId){
     }catch(e){
       try{window.dispatchEvent(new PopStateEvent('popstate'));}catch(e2){}
     }
-    skWait(skEditorReady,30000,250).then(function(ok){
-      if(!ok){done(false,'未能打开 3D 空间骨架编辑器，请确认已在主界面登录极绘AI 后重试');return;}
+    skWait(skEditorReady,30000,110).then(function(ok){
+      if(!ok){done(false,'未能打开 3D 空间骨架编辑器，请确认右侧栏极绘AI 主界面已加载完成并重试');return;}
       if(projectId){
-        skWait(function(){return skLast()===projectId?true:null;},6000,200).then(function(got){
+        skWait(function(){return skLast()===projectId?true:null;},6000,70).then(function(got){
           if(got){done(true);return;}
           skSwitchProject(projectId).then(function(r){done(r.ok,r.error);});
         });
@@ -557,14 +608,14 @@ function skEnsureEditor(projectId){
   });
 }
 function skCloseLinkModal(timeout){
-  return skWait(function(){var b=skBtn('暂不关联',true);return b||null;},timeout||700,160).then(function(b){if(b){skClick(b);return true;}return false;});
+  return skWait(function(){var b=skBtn('暂不关联',true);return b||null;},timeout||700,70).then(function(b){if(b){skClick(b);return true;}return false;});
 }
 function skOpenLibrary(){
   var t=skBodyText();
   if(t.indexOf('我的骨架项目')>=0&&(skBtn('空白户型框架',true)||skBtn('方案户型框架',true)))return Promise.resolve(true);
   var b=skAria('项目与模板');
   if(b)skClick(b);
-  return skWait(function(){return (skBtn('空白户型框架',true)||skBtn('方案户型框架',true))?true:null;},6000,200).then(function(ok){return !!ok;});
+  return skWait(function(){return (skBtn('空白户型框架',true)||skBtn('方案户型框架',true))?true:null;},6000,80).then(function(ok){return !!ok;});
 }
 function skChooseMode(mode){
   var b=skBtn(mode==='layer'?'方案户型框架':'空白户型框架',true);
@@ -612,9 +663,18 @@ function skFindDxfErr(){
   return '';
 }
 function skSaveAndFetch(){
-  return skWait(function(){var b=skAria('保存骨架');return b||null;},5000,180).then(function(btn){
+  return skWait(function(){var b=skAria('保存骨架');return b||null;},5000,70).then(function(btn){
     if(btn&&!btn.disabled)skClick(btn);
-    return skSleep(450);
+    // 等出现「保存中」态（通常 <80ms）；按钮没进入保存态时最多等 350ms 再继续，避免固定空等
+    var t0=Date.now();
+    return new Promise(function(resolve){
+      (function chk(){
+        var bb=skAria('保存骨架');
+        var saving=!!bb&&(bb.disabled||/保存中|正在保存/.test(String((bb.getAttribute&&bb.getAttribute('title'))||'')));
+        if(saving||Date.now()-t0>350){resolve(true);return;}
+        setTimeout(chk,40);
+      })();
+    });
   }).then(function(){
     return skWait(function(){
       var b=skAria('保存骨架');
@@ -623,10 +683,10 @@ function skSaveAndFetch(){
       var ti=String((b.getAttribute&&b.getAttribute('title'))||'');
       if(ti.indexOf('保存中')>=0||ti.indexOf('正在保存')>=0)return null;
       return true;
-    },20000,250);
+    },20000,70);
   }).then(function(){
     if(skBodyText().indexOf('保存失败')>=0)throw new Error('骨架保存失败，请稍后在编辑器重试');
-    return skWait(function(){var id=skLast();return id||null;},8000,200);
+    return skWait(function(){var id=skLast();return id||null;},8000,70);
   }).then(function(id){
     if(!id)throw new Error('骨架保存后未取得项目 ID，请在编辑器确认是否已保存');
     return skFetchProject(id);
@@ -656,11 +716,11 @@ function skOpenSection(dockLabels,probeFn){
   if(probeFn())return Promise.resolve(true);
   var b=skFindDock(dockLabels);
   if(b)skClick(b);
-  return skWait(function(){return probeFn()?true:null;},5000,220).then(function(ok){
+  return skWait(function(){return probeFn()?true:null;},5000,80).then(function(ok){
     if(ok)return true;
     var b2=skFindDock(dockLabels);
     if(b2)skClick(b2);
-    return skWait(function(){return probeFn()?true:null;},4000,220).then(function(ok2){return !!ok2;});
+    return skWait(function(){return probeFn()?true:null;},4000,80).then(function(ok2){return !!ok2;});
   });
 }
 function skFindCameraNotice(){
@@ -719,7 +779,7 @@ function skRunImport(job,prog){
   return skEnsureEditor(targetId).then(function(st){
     if(!st.ok)throw new Error(st.error);
     prog('opening',15,'已打开 3D 空间骨架编辑器…');
-    return skCloseLinkModal(500);
+    return skCloseLinkModal(0);
   }).then(function(){
     return skOpenLibrary();
   }).then(function(ok){
@@ -732,7 +792,7 @@ function skRunImport(job,prog){
       var err=skFindDxfErr();if(err)return {err:err};
       var b=skBtn('导入并替换',true);if(b)return {btn:b};
       return null;
-    },60000,280);
+    },60000,120);
   }).then(function(r){
     if(!r)throw new Error('DXF 解析超时：请确认文件为 ASCII DXF、不超过 10MB，且当前账号已开通 DXF 导入');
     if(r.err)throw new Error(r.err);
@@ -747,18 +807,18 @@ function skRunImport(job,prog){
     return skWait(function(){
       if(skBtn('保留手动标记',true)||skBtn('按图纸覆盖',true))return true;
       return null;
-    },1200,150).then(function(hasDlg){
+    },1200,70).then(function(hasDlg){
       if(hasDlg){var pick=skBtn('保留手动标记',true)||skBtn('按图纸覆盖',true);skClick(pick);}
       return skWait(function(){
         var err=skFindDxfErr();if(err)return {err:err};
         if(!skBtn('导入并替换',true))return {ok:true};
         return null;
-      },90000,280);
+      },90000,120);
     });
   }).then(function(r){
     if(!r)throw new Error('DXF 导入超时：解析可能仍在进行，请稍后在 3D 空间骨架查看结果');
     if(r.err)throw new Error(r.err);
-    return skSleep(350).then(function(){return skCloseLinkModal(2500);});
+    return skSleep(100).then(function(){return skCloseLinkModal(2500);});
   }).then(function(){
     prog('saving',85,'正在保存骨架项目…');
     return skSaveAndFetch();
@@ -774,7 +834,7 @@ function skRunCameras(job,prog){
     var id=skLast();
     if(!id)throw new Error('当前骨架尚未保存：请先导入 DXF 或指定一个已保存的骨架项目');
     prog('opening',20,'正在打开「机位管理」面板…');
-    return skCloseLinkModal(500);
+    return skCloseLinkModal(0);
   }).then(function(){
     return skOpenSection(['机位','机位管理'],function(){
       return skBtn('一键生成全屋机位',true)||skBtn('正在识别户型空间',false)||skBtn('追加生成',false)||skBtn('覆盖原有',false)||skFindCameraNotice();
@@ -793,18 +853,18 @@ function skRunCameras(job,prog){
       if(skBtn('追加生成',false)||skBtn('覆盖原有',false))return true;
       if(skBtn('正在识别户型空间',false))return true;
       return null;
-    },2500,150).then(function(){
+    },2500,70).then(function(){
       var ap=skBtn('追加生成',false),rp=skBtn('覆盖原有',false);
       if(ap||rp){
         var pick=(mode==='replace'&&rp)?rp:(ap||rp);
         prog('generating',50,mode==='replace'?'正在覆盖生成全屋机位…':'正在追加生成全屋机位…');
         skClick(pick);
       }
-      return skSleep(350).then(function(){
+      return skSleep(120).then(function(){
         return skWait(function(){
           var n=skFindCameraNotice();if(n)return n;
           return null;
-        },32000,250);
+        },32000,100);
       });
     });
   }).then(function(n){
@@ -835,9 +895,9 @@ function skRunSuite(job,prog){
     });
   }).then(function(info){
     prog('opening',15,'正在打开「生成」面板…');
-    return skCloseLinkModal(400).then(function(){return info;});
+    return skCloseLinkModal(0).then(function(){return info;});
   }).then(function(info){
-    return skWait(function(){var cv=document.querySelector('canvas');return cv?true:null;},8000,250).then(function(){return skSleep(1200);}).then(function(){return info;});
+    return skWait(function(){var cv=document.querySelector('canvas');return cv?true:null;},8000,80).then(function(){return skSleep(1200);}).then(function(){return info;});
   }).then(function(info){
     return skOpenSection(['生成'],function(){return skFindSuiteButton()||skFindPhaseText();}).then(function(ok){
       if(!ok)throw new Error('未能打开「生成」面板，请确认当前在 3D 空间骨架编辑器页面');
@@ -848,7 +908,7 @@ function skRunSuite(job,prog){
     if(ph0&&ph0.busy)throw new Error('当前已有生成任务在进行中（'+ph0.label+'），请等待完成后再试');
     var selAll=skBtn('全选',true);
     if(selAll&&skVisible(selAll))skClick(selAll);
-    return skSleep(250).then(function(){
+    return skSleep(150).then(function(){
       var btn=skFindSuiteButton();
       if(!btn)throw new Error('未找到「生成全屋成套方案」按钮（可能当前页面状态或权益不支持）');
       if(btn.disabled){
@@ -884,7 +944,7 @@ function skRunSuite(job,prog){
           if(Date.now()-start>38000){
             resolve({phase:sawBusy?'submitting':'submitted',label:sawBusy?'正在提交/生成中…':'已提交',count:info.vps,info:info,late:true});return;
           }
-          setTimeout(tick,300);
+          setTimeout(tick,150);
         }
         setTimeout(tick,500);
       });
@@ -923,7 +983,13 @@ function run(job,att){
   var jid=String(job.id||'');
   function prog(st,pct,msg){post({type:'progress',jobId:jid,attempt:att,status:st,percent:pct||0,message:msg||''});}
   return new Promise(function(resolve,reject){
-    if(!tk){var e0=new Error('极绘AI 未登录或登录已失效，请先在主界面登录');e0.code='NO_AUTH';return reject(e0);}
+    if(!tk){
+      ensureTk().then(function(ok){
+        if(!ok){var e0=new Error('极绘AI 主界面尚未取得登录会话：请确认右侧栏极绘AI 已登录（已登录时可刷新一次页面）后重试');e0.code='NO_AUTH';return reject(e0);}
+        run(job,att).then(resolve,reject);
+      });
+      return;
+    }
     var kind=String(job.kind||'generate');
     /* 谈单库：列出项目（等价谈单库首页 GET /api/skeleton/present-library） */
     if(kind==='present_list'){
@@ -974,7 +1040,8 @@ function run(job,att){
           if(win){
             try{win.location.replace(url);return {mode:'new_window',project_id:t.projectId||null,plan_set_key:t.planSetKey,name:t.name||null};}catch(e3){}
           }
-          try{location.assign(location.origin+'/present?'+buildQ());}catch(e4){}
+          // 新窗口没拿到（被宿主/弹窗拦截）：先让结果回报完（约 0.9s），再同标签跳转，且必须带上一次性票据
+          try{setTimeout(function(){try{location.assign(url);}catch(e4){}},900);}catch(e4){}
           return {mode:'same_tab',project_id:t.projectId||null,plan_set_key:t.planSetKey,name:t.name||null};
         });
       }).then(function(res){resolve({data:res});},function(e5){try{if(win&&!win.closed)win.close();}catch(e6){}reject(e5);});
@@ -1068,7 +1135,7 @@ function run(job,att){
     }).then(function(res){resolve(res);},function(e){reject(e);});
   });
 }
-var seen={};var running=false;
+var seen={};var running=false;var pollingJob=false;var lastHiddenPoll=0;
 function handleJob(job){
   var jid=String(job&&job.id||'');var att=Number(job&&job.attempt)||1;
   if(!jid)return;
@@ -1077,15 +1144,22 @@ function handleJob(job){
   seen[key]=1;
   if(running){post({type:'error',jobId:jid,attempt:att,message:'上一条任务还在进行中，请等它完成后再试'});return;}
   running=true;
-  run(job,att).then(function(res){running=false;var o={type:'done',jobId:jid,attempt:att};for(var k in res)o[k]=res[k];post(o);},function(e){running=false;post({type:'error',jobId:jid,attempt:att,code:(e&&e.code)||'FAIL',message:errMsg(e)});});
+  run(job,att).then(function(res){running=false;var o={type:'done',jobId:jid,attempt:att};for(var k in res)o[k]=res[k];post(o);try{pollJob(true);}catch(e){}},function(e){running=false;post({type:'error',jobId:jid,attempt:att,code:(e&&e.code)||'FAIL',message:errMsg(e)});try{pollJob(true);}catch(e){}});
 }
-function pollJob(){
+function pollJob(force){
   try{
-    if(document.hidden)return;
-    fetch(RELAY+'/job',{method:'GET'}).then(function(r){return r.json();}).then(function(j){var job=j&&j.job;if(job)handleJob(job);}).catch(function(){});
-  }catch(e){}
+    if(running)return;
+    var now=Date.now();
+    // 页面被遮挡/切走时仍以低频轮询，保证中继任务不会永远无人接收
+    if(document.hidden&&!force){if(now-lastHiddenPoll<1200)return;lastHiddenPoll=now;}
+    if(pollingJob)return;pollingJob=true;
+    fetch(RELAY+'/job',{method:'GET'}).then(function(r){return r.json();}).then(function(j){pollingJob=false;var job=j&&j.job;if(job)handleJob(job);}).catch(function(){pollingJob=false;});
+  }catch(e){pollingJob=false;}
 }
-setInterval(pollJob,1200);setTimeout(pollJob,200);
+function hb(){try{fetch(RELAY+'/heartbeat',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).catch(function(){});}catch(e){}}
+try{document.addEventListener('visibilitychange',function(){if(!document.hidden){lastHiddenPoll=0;try{pollJob(true);}catch(e){}try{hb();}catch(e){}}});}catch(e){}
+hb();setInterval(hb,3000);
+setInterval(function(){pollJob();},400);setTimeout(function(){pollJob();},80);
 }catch(e){}})();<\/script>`;
 
 // 轻量化骨架系统（/skeleton-editor）与谈单库（/present*）在 TRAE 端内弹出的新窗口专用：
