@@ -263,10 +263,13 @@ const BLANK_PAGE_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="
 // BroadcastChannel 互不可见，所以改走 pages.dev 同源的 /__trae_mcp/__relay/* 临时中继。
 const BRIDGE_PAGE_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>bridge</title></head><body><script>(function(){
 try{
-var RELAY='/__trae_mcp/__relay';
+var RELAY='https://jihui-ai-trae.pages.dev/__trae_mcp/__relay';
 var cur=null,timer=null,lastSig='',lastSubmit='',hintShown=false;
 function toCard(d){try{d.__jh=1;d.from='exec';window.parent.postMessage(d,'*');}catch(e){}}
 function stopPoll(){if(timer){clearInterval(timer);timer=null;}cur=null;}
+function checkAlive(){
+  fetch(RELAY+'/heartbeat').then(function(r){return r.json();}).then(function(h){toCard({type:'alive',hasToken:true,alive:!!(h&&h.alive)});}).catch(function(){toCard({type:'alive',hasToken:true,alive:false});});
+}
 function beginPoll(jobId,attempt){
   stopPoll();cur={jobId:jobId,attempt:attempt||1};lastSig='';hintShown=false;
   var started=Date.now();
@@ -280,25 +283,27 @@ function beginPoll(jobId,attempt){
           lastSig=sig;toCard(s);
           if(s.type==='done'||s.type==='error')stopPoll();
         }
-      }else if(!hintShown&&Date.now()-started>12000){
+      }else if(!hintShown&&Date.now()-started>9000){
         hintShown=true;
         toCard({type:'progress',jobId:c.jobId,percent:8,message:'正在等待极绘AI 主界面接收任务…（请确认右侧栏已打开极绘AI 主界面）'});
       }
     }).catch(function(){});
-  },800);
+  },450);
 }
 window.addEventListener('message',function(ev){
   var d=ev&&ev.data;if(!d||d.__jh!==1||d.from!=='card')return;
-  if(d.type==='ping'){toCard({type:'alive',hasToken:true});return;}
+  if(d.type==='ping'){checkAlive();return;}
   if(d.type==='job'){
     var job=d.job||{};var jid=String(job.id||'');if(!jid)return;
     var att=job.attempt||1;var sig=jid+'@'+att;
-    if(sig===lastSubmit&&cur&&cur.jobId===jid&&(cur.attempt||1)===att)return;
+    if(!d.resend&&sig===lastSubmit&&cur&&cur.jobId===jid&&(cur.attempt||1)===att)return;
     lastSubmit=sig;
     fetch(RELAY+'/job',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({job:job})}).then(function(r){return r.json();}).then(function(res){
       if(!res||!res.ok){toCard({type:'error',jobId:jid,message:'提交任务失败（'+(res&&res.error||'未知错误')+'）'});return;}
-      beginPoll(jid,att);
-      toCard({type:'progress',jobId:jid,percent:6,message:'正在连接极绘AI 主界面…'});
+      if(!cur||cur.jobId!==jid||(cur.attempt||1)!==att){
+        beginPoll(jid,att);
+        toCard({type:'progress',jobId:jid,percent:6,message:'正在提交出图任务…'});
+      }
     }).catch(function(){toCard({type:'error',jobId:jid,message:'提交任务失败（网络异常），请稍后重试'});});
   }
 });
@@ -446,43 +451,65 @@ function uploadData(raw,nameBase){
    这里在主界面用已登录会话把结果图（优先 1280 预览变体）取回并转成 data URL 随任务结果回传卡片显示。 */
 function readBlobDataUrl(b){
   return new Promise(function(resolve){
+    var done=false;
+    function fin(v){if(done)return;done=true;resolve(v||'');}
     try{
       var fr=new FileReader();
-      fr.onload=function(){resolve(String(fr.result||''));};
-      fr.onerror=function(){resolve('');};
+      fr.onload=function(){fin(String(fr.result||''));};
+      fr.onerror=function(){fin('');};
       fr.readAsDataURL(b);
-    }catch(e){resolve('');}
+      setTimeout(function(){fin('');},8000);
+    }catch(e){fin('');}
   });
 }
-/** 结果图传给卡片前先压成 ≤960px JPEG：避免大图 base64 在慢链路上传/下载超时，也让卡片秒显示 */
+/** 结果图传给卡片前先压成 ≤900px JPEG：避免大图 base64 在慢链路上传/下载超时，也让卡片秒显示 */
 function shrinkImageData(dataUrl){
   return new Promise(function(resolve){
+    var done=false;
+    function fin(v){if(done)return;done=true;resolve(v||'');}
     try{
-      if(typeof Image==='undefined'||typeof document==='undefined'||typeof document.createElement!=='function'){resolve('');return;}
+      if(typeof Image==='undefined'||typeof document==='undefined'||typeof document.createElement!=='function'){fin('');return;}
       var img=new Image();
       img.onload=function(){
         try{
           var w=img.naturalWidth||img.width,h=img.naturalHeight||img.height;
-          if(!w||!h){resolve('');return;}
-          var maxSide=960;
+          if(!w||!h){fin('');return;}
+          var maxSide=900;
           var scale=Math.min(1,maxSide/Math.max(w,h));
           var cw=Math.max(1,Math.round(w*scale)),ch=Math.max(1,Math.round(h*scale));
           var c=document.createElement('canvas');c.width=cw;c.height=ch;
           var g=c.getContext('2d');g.fillStyle='#ffffff';g.fillRect(0,0,cw,ch);g.drawImage(img,0,0,cw,ch);
-          var out=c.toDataURL('image/jpeg',0.82);
-          if(out&&out.indexOf('data:image/jpeg')===0&&out.length<dataUrl.length){resolve(out);return;}
-          resolve('');
-        }catch(e){resolve('');}
+          var out=c.toDataURL('image/jpeg',0.8);
+          if(out&&out.indexOf('data:image/jpeg')===0&&(out.length<dataUrl.length||out.length<=400*1024)){fin(out);return;}
+          fin('');
+        }catch(e){fin('');}
       };
-      img.onerror=function(){resolve('');};
+      img.onerror=function(){fin('');};
       img.src=dataUrl;
-    }catch(e){resolve('');}
+      // 解码/编码异常挂起时兜底，避免主界面执行器 running 一直卡住
+      setTimeout(function(){fin('');},12000);
+    }catch(e){fin('');}
+  });
+}
+/* 所有取图/外部素材请求都必须带超时：一旦挂起会占住主界面执行器的任务锁（running=true）导致后续任务全被拒 */
+function fetchWithTimeout(url,opts,ms){
+  var ctrl=null;try{if(typeof AbortController!=='undefined')ctrl=new AbortController();}catch(e){}
+  var o=opts||{};
+  if(ctrl)o.signal=ctrl.signal;
+  return new Promise(function(resolve,reject){
+    var done=false;
+    var timer=setTimeout(function(){
+      if(done)return;done=true;
+      try{if(ctrl)ctrl.abort();}catch(e){}
+      reject(new Error('timeout'));
+    },ms||12000);
+    fetch(url,o).then(function(r){if(done)return;done=true;clearTimeout(timer);resolve(r);},function(e){if(done)return;done=true;clearTimeout(timer);reject(e);});
   });
 }
 function tryFetchImage(url,extra){
   var h={};if(tk)h['Authorization']='Bearer '+tk;var f0=curFp();if(f0)h['X-Device-Fingerprint']=f0;
   if(extra)for(var k in extra){if(Object.prototype.hasOwnProperty.call(extra,k))h[k]=extra[k];}
-  return fetch(url,{method:'GET',headers:h,credentials:'include'}).then(function(r){
+  return fetchWithTimeout(url,{method:'GET',headers:h,credentials:'include'},12000).then(function(r){
     if(!r)return {err:'no_resp'};
     if(!r.ok)return {err:'http'+r.status};
     var ct='';try{ct=String((r.headers&&r.headers.get&&r.headers.get('content-type'))||'');}catch(e){}
@@ -966,16 +993,18 @@ function skRunSuite(job,prog){
   });
 }
 function poll(id,prog,pts){
-  var started=Date.now();var last=-1;
+  var started=Date.now();var last=-1;var ticks=0;
   return new Promise(function(resolve,reject){
     function tick(){
       if(Date.now()-started>6*60*1000){return reject(new Error('出图超时（6 分钟未完成），可稍后在极绘AI「我的作品」查看'));}
+      ticks++;
       api('/api/generation/status/'+encodeURIComponent(id),{}).then(function(r){
         var d=r&&r.data||{};
         var st=String(d.status||'');
         if(st==='success'||st==='completed'){
-          var imgs=[];if(Array.isArray(d.images)){for(var i=0;i<d.images.length;i++){var it=d.images[i];if(it&&it.imageUrl)imgs.push(it.imageUrl);}}
-          if(!imgs.length&&d.imageUrl)imgs.push(d.imageUrl);
+          var imgs=[];
+          if(Array.isArray(d.images)){for(var i=0;i<d.images.length;i++){var it=d.images[i];var u=typeof it==='string'?it:(it&&(it.imageUrl||it.url||it.previewUrl));if(u)imgs.push(u);}}
+          if(!imgs.length){var one=d.imageUrl||d.resultUrl||d.outputUrl;if(one)imgs.push(one);}
           var pv=d.previewUrl||('/api/generation/'+encodeURIComponent(id)+'/preview');
           var doneRes={id:id,previewUrl:abs(pv),images:imgs.map(abs),pointsCost:(d.pointsCost!=null?d.pointsCost:pts)};
           grabImage(doneRes).then(function(rr){resolve(rr);});
@@ -983,12 +1012,13 @@ function poll(id,prog,pts){
         }
         if(st==='failed'||st==='cancelled'||st==='timeout'){return reject(new Error(d.errorMessage||('出图失败（'+st+'）')));}
         var pct=typeof d.progress==='number'?d.progress:0;
-        var p=st==='processing'?Math.max(35,Math.min(95,pct||40)):(st==='pending'?22:30);
+        var p=st==='processing'?Math.max(35,Math.min(95,pct||40)):(st==='pending'?22:(st==='queued'?18:30));
         if(p!==last){last=p;prog(st||'processing',p,st==='processing'?('正在生成效果图'+(pct?(' '+pct+'%'):'')+'…'):'排队中…');}
-        setTimeout(tick,1800);
-      },function(){setTimeout(tick,2500);});
+        // 前 20 秒 0.8s 轮询（更快感知出图完成），之后 1.4s；失败 1.5s 重试
+        setTimeout(tick,ticks<25?800:1400);
+      },function(){setTimeout(tick,1500);});
     }
-    setTimeout(tick,500);
+    setTimeout(tick,400);
   });
 }
 function run(job,att){
@@ -1142,29 +1172,32 @@ function run(job,att){
     }
     if(previewTid)prog('preview',3,'正在加载场景效果预览提示词…');
     var promptP=previewTid?loadPreviewPrompt(previewTid,extraPrompt):Promise.resolve(extraPrompt);
-    promptP.then(function(prompt){
+    // 提示词加载与参考图上传并行：省掉一次串行往返（原实现先等提示词再开始上传）
+    var uploadP=(function(){
       var baseUrl='',refUrl='',maskUrl='';
-      prog('uploading',5,'正在上传参考图…');
+      prog('uploading',6,'正在上传参考图…');
       return uploadData(imgRaw,'agent').then(function(u){
         baseUrl=u;
         if(!refRaw)return null;
-        prog('uploading',8,'正在上传参考素材图…');
+        prog('uploading',9,'正在上传参考素材图…');
         return uploadData(refRaw,'agent-ref').then(function(ru){
           refUrl=ru;
           if(!maskRaw)return null;
-          prog('uploading',11,'正在上传选区掩码…');
+          prog('uploading',12,'正在上传选区掩码…');
           return uploadData(maskRaw,'agent-mask').then(function(mu){maskUrl=mu;});
         });
-      }).then(function(){
-        prog('creating',15,'正在创建出图任务…');
-        var body={sceneId:sceneId,imageUrl:baseUrl,generationMode:mode};
-        if(prompt)body.prompt=prompt;
-        if(mode==='skeleton'){
-          if(ft==='style_transfer'){body.styleRefUrl=refUrl;}
-          else if(ft==='material_replace'||ft==='furniture_inlay'){body.materialReplaceMode=area;body.materialRefUrl=refUrl;body.materialMaskImageUrl=maskUrl;}
-        }
-        return api('/api/generation/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-      }).then(function(created){
+      }).then(function(){return {baseUrl:baseUrl,refUrl:refUrl,maskUrl:maskUrl};});
+    })();
+    Promise.all([promptP,uploadP]).then(function(arr){
+      var prompt=arr[0],ups=arr[1];
+      prog('creating',15,'正在创建出图任务…');
+      var body={sceneId:sceneId,imageUrl:ups.baseUrl,generationMode:mode};
+      if(prompt)body.prompt=prompt;
+      if(mode==='skeleton'){
+        if(ft==='style_transfer'){body.styleRefUrl=ups.refUrl;}
+        else if(ft==='material_replace'||ft==='furniture_inlay'){body.materialReplaceMode=area;body.materialRefUrl=ups.refUrl;body.materialMaskImageUrl=ups.maskUrl;}
+      }
+      return api('/api/generation/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(function(created){
         var cd=created&&created.data||{};
         var g=cd.generation||{};
         var id=g.id||null;
@@ -1176,31 +1209,77 @@ function run(job,att){
     }).then(function(res){resolve(res);},function(e){reject(e);});
   });
 }
-var seen={};var running=false;var pollingJob=false;var lastHiddenPoll=0;
+var seen={};var running=false;var runningJobId='';var pollingJob=false;var lastHiddenPoll=0;
+function loadSeen(){
+  try{var raw=sessionStorage.getItem('jh_agent_seen_v1');if(raw){var arr=JSON.parse(raw);if(Array.isArray(arr)){for(var i=0;i<arr.length;i++){if(typeof arr[i]==='string')seen[arr[i]]=1;}}}}catch(e){}
+}
+function saveSeen(){
+  try{var keys=Object.keys(seen);if(keys.length>80)keys=keys.slice(keys.length-80);sessionStorage.setItem('jh_agent_seen_v1',JSON.stringify(keys));}catch(e){}
+}
+function loadLast(){try{var raw=sessionStorage.getItem('jh_agent_last_v1');return raw?JSON.parse(raw):null;}catch(e){return null;}}
+function saveLast(key,payload){try{sessionStorage.setItem('jh_agent_last_v1',JSON.stringify({key:key,payload:payload}));}catch(e){}}
+loadSeen();
 function handleJob(job){
   var jid=String(job&&job.id||'');var att=Number(job&&job.attempt)||1;
   if(!jid)return;
   var key=jid+'@'+att;
-  if(seen[key])return;
-  seen[key]=1;
-  if(running){post({type:'error',jobId:jid,attempt:att,message:'上一条任务还在进行中，请等它完成后再试'});return;}
-  running=true;
-  run(job,att).then(function(res){running=false;var o={type:'done',jobId:jid,attempt:att};for(var k in res)o[k]=res[k];post(o);try{pollJob(true);}catch(e){}},function(e){running=false;post({type:'error',jobId:jid,attempt:att,code:(e&&e.code)||'FAIL',message:errMsg(e)});try{pollJob(true);}catch(e){}});
+  if(seen[key]){
+    // 重复下发（卡片自动重发/重试）：幂等去重，不重复出图；若有最终结果则重发状态
+    try{var lr=loadLast();if(lr&&lr.key===key&&lr.payload)post(lr.payload);}catch(e){}
+    return;
+  }
+  if(running){
+    // 同一任务的重发直接忽略；不同任务提示稍后再试（不写入 seen，避免该任务被永久吞掉）
+    if(runningJobId!==jid)post({type:'error',jobId:jid,attempt:att,code:'BUSY',message:'上一条出图任务还在进行中，请等它完成后再试'});
+    return;
+  }
+  var jts=Number(job&&job.ts)||0;
+  if(jts&&Date.now()-jts>90000){
+    seen[key]=1;saveSeen();
+    // 超过 90 秒还没被取走的旧任务不执行（避免用户很久以后才被「补扣」出图）
+    post({type:'error',jobId:jid,attempt:att,code:'EXPIRED',message:'出图任务等待超时（主界面未能及时响应），请点重试重新提交'});
+    return;
+  }
+  seen[key]=1;saveSeen();
+  running=true;runningJobId=jid;
+  run(job,att).then(function(res){
+    running=false;runningJobId='';
+    var o={type:'done',jobId:jid,attempt:att};for(var k in res)o[k]=res[k];
+    saveLast(key,o);
+    post(o);try{pollJob(true);}catch(e){}
+  },function(e){
+    running=false;runningJobId='';
+    var eo={type:'error',jobId:jid,attempt:att,code:(e&&e.code)||'FAIL',message:errMsg(e)};
+    saveLast(key,eo);
+    post(eo);try{pollJob(true);}catch(e2){}
+  });
 }
 function pollJob(force){
   try{
     if(running)return;
     var now=Date.now();
-    // 页面被遮挡/切走时仍以低频轮询，保证中继任务不会永远无人接收
+    // 页面被遮挡/切走时仍以低频长轮询取任务，保证中继任务不会永远无人接收
     if(document.hidden&&!force){if(now-lastHiddenPoll<1200)return;lastHiddenPoll=now;}
     if(pollingJob)return;pollingJob=true;
-    fetch(RELAY+'/job',{method:'GET'}).then(function(r){return r.json();}).then(function(j){pollingJob=false;var job=j&&j.job;if(job)handleJob(job);}).catch(function(){pollingJob=false;});
+    var wait=force?0:(document.hidden?2:7);
+    var ctrl=null;try{if(typeof AbortController!=='undefined')ctrl=new AbortController();}catch(e){}
+    var timer=setTimeout(function(){try{if(ctrl)ctrl.abort();}catch(e){}},wait*1000+8000);
+    var opts={method:'GET'};if(ctrl)opts.signal=ctrl.signal;
+    fetch(RELAY+'/job'+(wait?('?wait='+wait):''),opts).then(function(r){return r.json();}).then(function(j){
+      clearTimeout(timer);pollingJob=false;
+      var job=j&&j.job;if(job)handleJob(job);
+      if(!running){setTimeout(function(){try{pollJob();}catch(e){}},120);}
+    }).catch(function(){
+      clearTimeout(timer);pollingJob=false;
+      // 无论超时/断网：必须复位 pollingJob 并继续轮询，避免取任务循环永久卡死
+      setTimeout(function(){try{pollJob();}catch(e){}},400);
+    });
   }catch(e){pollingJob=false;}
 }
-function hb(){try{fetch(RELAY+'/heartbeat',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).catch(function(){});}catch(e){}}
+function hb(){try{fetch(RELAY+'/heartbeat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({v:2,hasToken:!!tk,path:location.pathname||''})}).catch(function(){});}catch(e){}}
 try{document.addEventListener('visibilitychange',function(){if(!document.hidden){lastHiddenPoll=0;try{pollJob(true);}catch(e){}try{hb();}catch(e){}}});}catch(e){}
-hb();setInterval(hb,3000);
-setInterval(function(){pollJob();},400);setTimeout(function(){pollJob();},80);
+hb();setInterval(hb,4000);
+setInterval(function(){pollJob();},5000);setTimeout(function(){pollJob();},80);
 }catch(e){}})();<\/script>`;
 
 // 轻量化骨架系统（/skeleton-editor）与谈单库（/present*）在 TRAE 端内弹出的新窗口专用：
