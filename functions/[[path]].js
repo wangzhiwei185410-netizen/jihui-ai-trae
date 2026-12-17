@@ -1047,10 +1047,10 @@ function run(job,att){
           if(location.pathname==='/present'){
             var tx=document.body?String(document.body.innerText||''):'';
             if(/谈单|讲解|方案/.test(tx))return true;
-            if(Date.now()-pStart>1500)return true;
+            if(Date.now()-pStart>900)return true;
           }
         }catch(e3){}
-        if(Date.now()-pStart>4000)return 'timeout';
+        if(Date.now()-pStart>2500)return 'timeout';
         return null;
       }
       (function waitP(){
