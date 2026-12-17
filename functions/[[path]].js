@@ -1086,7 +1086,6 @@ function run(job,att){
       var pProjectId=String(job.project_id||'').trim();
       var pPlanSetKey=String(job.plan_set_key||'').trim();
       var pSpaceId=String(job.space_id||'').trim();
-      if(!pProjectId&&!pPlanSetKey){return reject(new Error('缺少 project_id 或 plan_set_key'));}
       var targetP;
       if(!pPlanSetKey&&pProjectId){
         targetP=api('/api/skeleton/present-library?page=1&pageSize=200',{}).then(function(r){
@@ -1096,6 +1095,16 @@ function run(job,att){
             if(ps[pi].projectId===pProjectId)return {projectId:pProjectId,planSetKey:ps[pi].planSetKey,name:ps[pi].name||''};
           }
           throw new Error('谈单库中未找到该项目（project_id='+pProjectId+'），请重新调用 list_present_projects 确认');
+        });
+      }else if(!pPlanSetKey&&!pProjectId){
+        // 未指定项目：自动取谈单库第一个（最近更新的）项目直接进入演示，不展示列表/统计
+        targetP=api('/api/skeleton/present-library?page=1&pageSize=50',{}).then(function(r){
+          var d=r&&r.data||{};
+          var ps=Array.isArray(d.projects)?d.projects:[];
+          var lg=Array.isArray(d.legacy)?d.legacy:[];
+          var first=ps[0]?{projectId:ps[0].projectId||'',planSetKey:ps[0].planSetKey||'',name:ps[0].name||''}:(lg[0]?{projectId:'',planSetKey:lg[0].planSetKey||'',name:''}:null);
+          if(!first||!first.planSetKey)throw new Error('谈单库暂无可演示项目');
+          return first;
         });
       }else{
         targetP=Promise.resolve({projectId:pProjectId,planSetKey:pPlanSetKey,name:''});
