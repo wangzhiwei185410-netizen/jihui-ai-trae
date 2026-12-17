@@ -1033,6 +1033,40 @@ function run(job,att){
       return;
     }
     var kind=String(job.kind||'generate');
+    /* 谈单库：打开方案讲解页面（/present 首页），只打开页面，不列项目、不统计、不做其他操作 */
+    if(kind==='present_open'){
+      prog('opening',30,'正在打开方案讲解页面…');
+      try{
+        if(location.pathname!=='/present'){
+          try{window.history.pushState({},'','/present');window.dispatchEvent(new Event('popstate'));}catch(e0){try{window.dispatchEvent(new PopStateEvent('popstate'));}catch(e1){}}
+        }
+      }catch(e2){}
+      var pStart=Date.now();
+      function pOpened(){
+        try{
+          if(location.pathname==='/present'){
+            var tx=document.body?String(document.body.innerText||''):'';
+            if(/谈单|讲解|方案/.test(tx))return true;
+            if(Date.now()-pStart>1500)return true;
+          }
+        }catch(e3){}
+        if(Date.now()-pStart>4000)return 'timeout';
+        return null;
+      }
+      (function waitP(){
+        var r=pOpened();
+        if(r===true){resolve({data:{opened:true}});return;}
+        if(r==='timeout'){
+          if(location.pathname==='/present'){resolve({data:{opened:true}});return;}
+          // 兜底：路由未响应 pushState 时同标签跳转（先回执再跳转）
+          resolve({data:{opened:true}});
+          setTimeout(function(){try{location.assign('/present');}catch(e4){}},300);
+          return;
+        }
+        setTimeout(waitP,120);
+      })();
+      return;
+    }
     /* 谈单库：列出项目（等价谈单库首页 GET /api/skeleton/present-library） */
     if(kind==='present_list'){
       api('/api/skeleton/present-library?page=1&pageSize=50',{}).then(function(r){
