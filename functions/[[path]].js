@@ -380,9 +380,19 @@ function refreshSession(){
     }catch(e){resolve(false);}
   });
 }
+function withTimeout(promise,ms,msg){
+  return new Promise(function(resolve,reject){
+    var done=false;
+    var timer=setTimeout(function(){
+      if(done)return;done=true;
+      var e=new Error(msg||'请求超时，请重试');e.code='TIMEOUT';reject(e);
+    },ms);
+    promise.then(function(v){if(done)return;done=true;clearTimeout(timer);resolve(v);},function(e){if(done)return;done=true;clearTimeout(timer);reject(e);});
+  });
+}
 function api(p,opts){
   opts=opts||{};
-  return apiOnce(p,opts).catch(function(e){
+  var core=apiOnce(p,opts).catch(function(e){
     if(!is401(e))throw e;
     // 先等 250ms：应用自身的并发请求通常会触发自动刷新并把新令牌带到 fetch 头上
     return new Promise(function(r){setTimeout(r,250);}).then(function(){
@@ -395,6 +405,8 @@ function api(p,opts){
       });
     });
   });
+  // 任何接口调用都不允许无限挂起：超时即失败并释放任务锁，避免主界面执行器被卡死
+  return withTimeout(core,(opts&&opts.timeout)||25000,'接口请求超时（'+(Math.round(((opts&&opts.timeout)||25000)/1000))+' 秒无响应），请重试本次操作');
 }
 /* 主界面已登录、但本帧还没捕获到 Bearer（如刚刷新、页面还没发起带鉴权的请求）时：
    等页面自己的请求把令牌带出来，不额外做登录校验/不让用户重复登录 */
@@ -424,7 +436,7 @@ function uploadData(raw,nameBase){
   if(bytes.length>10*1024*1024)return Promise.reject(new Error('图片超过 10MB 上限'));
   var blob=new Blob([bytes],{type:'image/'+(ext==='jpg'?'jpeg':ext)});
   var fd=new FormData();fd.append('file',blob,nameBase+'.'+ext);fd.append('extension',ext);fd.append('dir','source');
-  return api('/api/generation/upload',{method:'POST',body:fd}).then(function(up){
+  return api('/api/generation/upload',{method:'POST',body:fd,timeout:60000}).then(function(up){
     var d=up&&up.data||{};
     if(!d.url)throw new Error('图片上传失败：接口未返回地址');
     return d.url;
