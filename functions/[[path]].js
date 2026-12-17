@@ -209,18 +209,15 @@ function isEmbeddedIframe(request) {
  */
 const EMBED_FLAG_SCRIPT = `<script>(function(){try{
 if(window.__jhEmbedPatched)return;window.__jhEmbedPatched=true;
-// 跨窗口共享的「首次登录弹窗已展示」标记（Cookie，有效期 1 年）：
-// - 完全没有该 Cookie：说明是本设备第一次登录极绘AI → 本次允许正常展示协议/引导/规则弹窗，并写入 Cookie；
-// - 已有该 Cookie：以后任何一次登录都直接跳过/压制这些一次性弹窗与引导。
-var seen=false;try{seen=/(?:^|;\\s*)jh_first_login_seen=1(?:;|$)/.test(document.cookie);}catch(e){}
-if(!seen){try{document.cookie='jh_first_login_seen=1; Path=/; Max-Age=31536000; SameSite=None; Secure';}catch(e){}}
-if(seen){
+// 端内（TRAE 沙箱 iframe）的协议确认 / 新手引导 / AI 提示等一次性弹窗一律隐藏（「该功能先隐藏」）：
+// 端内 iframe 每次打开都是新存储，且第三方 Cookie 可能被拦截，无法靠本地标记记「已看过」，
+// 因此只要运行在本注入环境（仅端内 iframe 会注入）就直接把「已看过」标记全部置为已读。
+// 普通浏览器顶层访问不会注入本脚本，不受影响。
 var exact={ve_agreement_version:'2099-12-31',ve_onboarding_done:'true','ai-compliance-notice-seen':'1','jihui_welcome_seen_v1':'1','prompt-factory-guide-read':'true','jh_skeleton_tour_v1':'1'};
 var prefixes=['create_primary_guide_seen_v1_','jihui_beta_round2_welcome_v2_'];
 var get=Storage.prototype.getItem;
 Storage.prototype.getItem=function(k){if(typeof k==='string'){if(Object.prototype.hasOwnProperty.call(exact,k))return exact[k];for(var i=0;i<prefixes.length;i++){if(k.indexOf(prefixes[i])===0)return '1';}}return get.apply(this,arguments);};
 for(var key in exact){try{localStorage.setItem(key,exact[key]);}catch(e){}}
-}
 var RT='jihui_refresh_token';
 function readCK(){try{var cs=String(document.cookie||'').split(';');for(var i=0;i<cs.length;i++){var p=cs[i].trim();if(p.indexOf('jh_rt=')===0)return decodeURIComponent(p.slice(6))||'';}}catch(e){}return '';}
 function writeCK(v){try{if(v)document.cookie='jh_rt='+encodeURIComponent(v)+'; Path=/; Max-Age=604800; SameSite=None; Secure';else document.cookie='jh_rt=; Path=/; Max-Age=0; SameSite=None; Secure';}catch(e){}}
