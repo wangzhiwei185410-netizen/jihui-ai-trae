@@ -488,6 +488,411 @@ function grabImage(res){
   }
   return next().catch(function(){return res;});
 }
+/* ===== 3D 空间骨架（/skeleton-editor）Agent 能力：在主界面里驱动原有按钮完成，不改源站 ===== */
+var SK_LAST_KEY='jihui:skeleton:last-project';
+var SK_PHASES=[['正在导出线稿','exporting'],['正在上传线稿','uploading'],['正在校验积分','precheck'],['正在提交生成任务','submitting'],['正在生成，请稍候','polling'],['部分机位生成完成','partial'],['生成完成','done'],['生成失败','failed']];
+function skSleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+function skWait(fn,timeout,interval){return new Promise(function(resolve){var t0=Date.now();function tick(){var v=null;try{v=fn();}catch(e){}if(v){resolve(v);return;}if(Date.now()-t0>=timeout){resolve(null);return;}setTimeout(tick,interval||220);}tick();});}
+function skVisible(el){try{if(!el)return false;if(el.isConnected===false)return false;if(typeof el.getBoundingClientRect==='function'){var r=el.getBoundingClientRect();if(!r||r.width<=0||r.height<=0)return false;}if(window.getComputedStyle){var cs=window.getComputedStyle(el);if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.opacity==='0'))return false;}return true;}catch(e){return false;}}
+function skButtons(){var out=[];try{var l=document.querySelectorAll('button');for(var i=0;i<l.length;i++)out.push(l[i]);}catch(e){}return out;}
+function skNorm(s){return String(s||'').replace(/[\\s\\u3000]+/g,' ').trim();}
+function skBtn(text,exact){var bs=skButtons();for(var i=0;i<bs.length;i++){var t=skNorm(bs[i].textContent);if(exact?t===text:t.indexOf(text)>=0){if(skVisible(bs[i]))return bs[i];}}return null;}
+function skAria(label){var bs=skButtons();for(var i=0;i<bs.length;i++){try{if(bs[i].getAttribute('aria-label')===label&&skVisible(bs[i]))return bs[i];}catch(e){}}return null;}
+function skClick(el){try{if(!el)return false;el.click();return true;}catch(e){return false;}}
+function skBodyText(){try{return String((document.body&&document.body.innerText)||'');}catch(e){return '';}}
+function skPath(){try{return String(location.pathname||'');}catch(e){return '';}}
+function skLast(){try{return sessionStorage.getItem(SK_LAST_KEY)||'';}catch(e){return '';}}
+function skSetLast(id){try{if(id)sessionStorage.setItem(SK_LAST_KEY,id);else sessionStorage.removeItem(SK_LAST_KEY);}catch(e){}}
+function skNameInput(){try{return document.querySelector('input[aria-label="骨架项目名称"]');}catch(e){return null;}}
+function skEditorReady(){if(skPath().indexOf('/skeleton-editor')!==0)return false;if(!skNameInput()&&!skAria('保存骨架'))return false;if(skBodyText().indexOf('正在读取骨架项目')>=0)return false;return true;}
+function skFetchProject(id){return api('/api/skeleton/projects/'+encodeURIComponent(id),{}).then(function(r){var p=r&&r.data&&r.data.project;if(!p)throw new Error('读取骨架项目失败');return p;});}
+function skListProjects(){return api('/api/skeleton/projects',{}).then(function(r){return (r&&r.data&&Array.isArray(r.data.projects))?r.data.projects:[];});}
+function skSwitchProject(projectId){
+  return skListProjects().then(function(projects){
+    var target=null;for(var i=0;i<projects.length;i++){if(projects[i].id===projectId){target=projects[i];break;}}
+    if(!target)throw new Error('未找到指定的骨架项目（'+projectId+'），请先调用 list_skeleton_projects 查看可用项目');
+    var name=String(target.name||'');
+    if(skBodyText().indexOf('我的骨架项目')<0){var openBtn=skAria('项目与模板');if(openBtn)skClick(openBtn);}
+    return skWait(function(){return skBodyText().indexOf('我的骨架项目')>=0?true:null;},5000,200).then(function(ok){
+      if(!ok)throw new Error('未能打开项目列表，无法切换到骨架项目「'+(name||projectId)+'」');
+      return skWait(function(){
+        var bs=skButtons();
+        for(var k=0;k<bs.length;k++){
+          var t=skNorm(bs[k].textContent);
+          if(name&&t.indexOf(name)>=0&&t.indexOf('个机位')>=0&&skVisible(bs[k]))return bs[k];
+        }
+        return null;
+      },5000,200);
+    }).then(function(row){
+      if(!row)throw new Error('项目列表中未找到骨架项目「'+(name||projectId)+'」');
+      skClick(row);
+      return skWait(function(){return skLast()===projectId?true:null;},8000,200);
+    }).then(function(ok){if(!ok)throw new Error('切换到骨架项目「'+(name||projectId)+'」超时');return {ok:true};});
+  }).catch(function(e){return {ok:false,error:errMsg(e)};});
+}
+function skEnsureEditor(projectId){
+  return new Promise(function(resolve){
+    function done(ok,error){resolve({ok:ok,error:error||''});}
+    if(skEditorReady()){
+      if(!projectId||skLast()===projectId){done(true);return;}
+      skSwitchProject(projectId).then(function(r){done(r.ok,r.error);});
+      return;
+    }
+    if(projectId)skSetLast(projectId);
+    try{
+      window.history.pushState({},'','/skeleton-editor');
+      window.dispatchEvent(new Event('popstate'));
+    }catch(e){
+      try{window.dispatchEvent(new PopStateEvent('popstate'));}catch(e2){}
+    }
+    skWait(skEditorReady,30000,250).then(function(ok){
+      if(!ok){done(false,'未能打开 3D 空间骨架编辑器，请确认已在主界面登录极绘AI 后重试');return;}
+      if(projectId){
+        skWait(function(){return skLast()===projectId?true:null;},6000,200).then(function(got){
+          if(got){done(true);return;}
+          skSwitchProject(projectId).then(function(r){done(r.ok,r.error);});
+        });
+      }else done(true);
+    });
+  });
+}
+function skCloseLinkModal(timeout){
+  return skWait(function(){var b=skBtn('暂不关联',true);return b||null;},timeout||700,160).then(function(b){if(b){skClick(b);return true;}return false;});
+}
+function skOpenLibrary(){
+  var t=skBodyText();
+  if(t.indexOf('我的骨架项目')>=0&&(skBtn('空白户型框架',true)||skBtn('方案户型框架',true)))return Promise.resolve(true);
+  var b=skAria('项目与模板');
+  if(b)skClick(b);
+  return skWait(function(){return (skBtn('空白户型框架',true)||skBtn('方案户型框架',true))?true:null;},6000,200).then(function(ok){return !!ok;});
+}
+function skChooseMode(mode){
+  var b=skBtn(mode==='layer'?'方案户型框架':'空白户型框架',true);
+  if(!b)return false;
+  skClick(b);
+  return true;
+}
+function skFeedDxf(job){
+  return new Promise(function(resolve,reject){
+    try{
+      var input=document.querySelector('input[type="file"][accept=".dxf"]');
+      if(!input)throw new Error('未找到 DXF 文件选择控件');
+      var bytes;
+      if(job.dxf_base64){bytes=b64ToBytes(job.dxf_base64);}
+      else if(job.dxf_text){var txt=String(job.dxf_text);if(typeof TextEncoder!=='undefined'){bytes=new TextEncoder().encode(txt);}else{bytes=new Uint8Array(txt.length);for(var i=0;i<txt.length;i++)bytes[i]=txt.charCodeAt(i)&255;}}
+      else throw new Error('缺少 DXF 内容');
+      if(!bytes||!bytes.length)throw new Error('DXF 内容为空');
+      var name=job.file_name?String(job.file_name):'plan.dxf';
+      var file=null;
+      try{file=new File([bytes],name,{type:'application/dxf'});}catch(e1){try{file=new Blob([bytes],{type:'application/dxf'});}catch(e2){file=null;}}
+      if(!file)throw new Error('无法构造 DXF 文件对象');
+      var setOk=false;
+      try{var dt=new DataTransfer();dt.items.add(file);input.files=dt.files;setOk=true;}catch(e3){}
+      if(!setOk){try{Object.defineProperty(input,'files',{value:[file],configurable:true});}catch(e4){}}
+      try{input.dispatchEvent(new Event('input',{bubbles:true}));}catch(e5){}
+      try{input.dispatchEvent(new Event('change',{bubbles:true}));}catch(e6){}
+      resolve(true);
+    }catch(e){reject(e);}
+  });
+}
+function skFindDxfErr(){
+  try{
+    var nodes=document.querySelectorAll('p,span,div');
+    for(var i=0;i<nodes.length;i++){
+      var el=nodes[i];
+      if(el.children&&el.children.length>0)continue;
+      if(!skVisible(el))continue;
+      var t=skNorm(el.textContent);
+      if(!t||t.length>220)continue;
+      if(t.indexOf('DXF')>=0&&/(失败|不能|超过|仅支持|为空|无效|错误|不支持|未找到|另存为|非 ASCII)/.test(t))return t;
+      if(/^(解析失败|导入失败|图纸解析失败|读取失败|文件解析|未识别到可用墙体)/.test(t))return t;
+      if(/^(文件|图纸).{0,12}(为空|过大|无法|失败|异常|不支持)/.test(t))return t;
+    }
+  }catch(e){}
+  return '';
+}
+function skSaveAndFetch(){
+  return skWait(function(){var b=skAria('保存骨架');return b||null;},5000,180).then(function(btn){
+    if(btn&&!btn.disabled)skClick(btn);
+    return skSleep(450);
+  }).then(function(){
+    return skWait(function(){
+      var b=skAria('保存骨架');
+      if(!b)return true;
+      if(b.disabled)return null;
+      var ti=String((b.getAttribute&&b.getAttribute('title'))||'');
+      if(ti.indexOf('保存中')>=0||ti.indexOf('正在保存')>=0)return null;
+      return true;
+    },20000,250);
+  }).then(function(){
+    if(skBodyText().indexOf('保存失败')>=0)throw new Error('骨架保存失败，请稍后在编辑器重试');
+    return skWait(function(){var id=skLast();return id||null;},8000,200);
+  }).then(function(id){
+    if(!id)throw new Error('骨架保存后未取得项目 ID，请在编辑器确认是否已保存');
+    return skFetchProject(id);
+  }).then(function(p){
+    var sd=p.skeletonData||{};var vp=Array.isArray(p.viewpoints)?p.viewpoints:[];
+    return {id:p.id,name:p.name||'',walls:Array.isArray(sd.walls)?sd.walls.length:0,openings:Array.isArray(sd.openings)?sd.openings.length:0,rooms:Array.isArray(sd.rooms)?sd.rooms.length:0,viewpoints:vp.length};
+  });
+}
+function skFindDock(labels){
+  try{
+    var navs=document.querySelectorAll('nav');
+    for(var i=0;i<navs.length;i++){
+      var al=String((navs[i].getAttribute&&navs[i].getAttribute('aria-label'))||'');
+      if(al.indexOf('右侧功能图标栏')>=0){
+        var bs=navs[i].querySelectorAll('button');
+        for(var j=0;j<bs.length;j++){
+          var a2=String((bs[j].getAttribute&&bs[j].getAttribute('aria-label'))||'');
+          for(var m=0;m<labels.length;m++){if(a2===labels[m]&&skVisible(bs[j]))return bs[j];}
+        }
+      }
+    }
+  }catch(e){}
+  for(var n=0;n<labels.length;n++){var b=skAria(labels[n]);if(b)return b;}
+  return null;
+}
+function skOpenSection(dockLabels,probeFn){
+  if(probeFn())return Promise.resolve(true);
+  var b=skFindDock(dockLabels);
+  if(b)skClick(b);
+  return skWait(function(){return probeFn()?true:null;},5000,220).then(function(ok){
+    if(ok)return true;
+    var b2=skFindDock(dockLabels);
+    if(b2)skClick(b2);
+    return skWait(function(){return probeFn()?true:null;},4000,220).then(function(ok2){return !!ok2;});
+  });
+}
+function skFindCameraNotice(){
+  try{
+    var leaves=document.querySelectorAll('span');
+    for(var i=0;i<leaves.length;i++){
+      var el=leaves[i];
+      if(el.children&&el.children.length>0)continue;
+      if(!skVisible(el))continue;
+      var t=skNorm(el.textContent);
+      if(/^已识别\\s*\\d+\\s*个空间[，,]\\s*成功生成\\s*\\d+\\s*个机位/.test(t))return {tone:'success',text:t};
+    }
+    var divs=document.querySelectorAll('div');
+    for(var j=0;j<divs.length;j++){
+      var d=divs[j];
+      var st=d.getAttribute?String(d.getAttribute('style')||''):'';
+      if(/239,\\s*68,\\s*68/.test(st)){
+        var tx=skNorm(d.textContent);
+        if(tx&&tx.length>4&&tx.length<200&&skVisible(d)&&tx.indexOf('已识别')<0)return {tone:'error',text:tx};
+      }
+    }
+  }catch(e){}
+  return null;
+}
+function skFindSuiteButton(){
+  var bs=skButtons();
+  for(var i=0;i<bs.length;i++){
+    var t=skNorm(bs[i].textContent);
+    if((t.indexOf('生成全屋成套方案')===0||t.indexOf('生成选中')===0)&&skVisible(bs[i]))return bs[i];
+  }
+  return null;
+}
+function skFindPhaseText(){
+  var txt=skBodyText();
+  for(var i=0;i<SK_PHASES.length;i++){
+    if(txt.indexOf(SK_PHASES[i][0])>=0){
+      var ph=SK_PHASES[i][1];
+      return {phase:ph,label:SK_PHASES[i][0],busy:(ph==='exporting'||ph==='uploading'||ph==='precheck'||ph==='submitting'||ph==='polling')};
+    }
+  }
+  return null;
+}
+function skFindGenErr(){
+  var txt=skBodyText();
+  var pats=['积分不足','余额不足','空间一致性校验未通过','线稿导出/上传失败','场景配置未加载完成','请先勾选需要生成的机位','全部机位提交失败','3D 视口未就绪','3D 视图尚未就绪','检测到软装植入与其他功能叠加','请先保存','当前权益单批最多','当前暂未开放','任务提交失败','全部机位生成失败','请先添加房间'];
+  for(var i=0;i<pats.length;i++){
+    var p=pats[i];var at=txt.indexOf(p);
+    if(at>=0){var seg=txt.slice(Math.max(0,at-6),at+70);return skNorm(seg);}
+  }
+  return '';
+}
+function skRunImport(job,prog){
+  var mode=job.mode==='layer'?'layer':'blank';
+  var targetId=String(job.skeleton_project_id||'').trim();
+  var modeLabel=mode==='layer'?'方案户型框架':'空白户型框架';
+  return skEnsureEditor(targetId).then(function(st){
+    if(!st.ok)throw new Error(st.error);
+    prog('opening',15,'已打开 3D 空间骨架编辑器…');
+    return skCloseLinkModal(500);
+  }).then(function(){
+    return skOpenLibrary();
+  }).then(function(ok){
+    if(!ok)throw new Error('未能打开骨架编辑器的「项目与模板」面板');
+    if(!skChooseMode(mode))throw new Error('未找到 DXF 导入模式按钮（空白户型框架 / 方案户型框架），请确认当前账号已开通 DXF 导入');
+    prog('parsing',30,'正在用「'+modeLabel+'」解析 DXF…');
+    return skFeedDxf(job);
+  }).then(function(){
+    return skWait(function(){
+      var err=skFindDxfErr();if(err)return {err:err};
+      var b=skBtn('导入并替换',true);if(b)return {btn:b};
+      return null;
+    },60000,280);
+  }).then(function(r){
+    if(!r)throw new Error('DXF 解析超时：请确认文件为 ASCII DXF、不超过 10MB，且当前账号已开通 DXF 导入');
+    if(r.err)throw new Error(r.err);
+    var b=r.btn;
+    if(b.disabled){
+      var t=skBodyText();
+      if(t.indexOf('待确认图层')>=0)throw new Error('方案户型框架检测到待确认图层：请在骨架编辑器手动确认图层归类后再导入');
+      throw new Error('DXF 解析结果为空或无法导入（未识别到可用墙体），请检查图纸图层或换一种户型框架模式重试');
+    }
+    prog('importing',60,'正在导入并替换当前骨架…');
+    skClick(b);
+    return skWait(function(){
+      if(skBtn('保留手动标记',true)||skBtn('按图纸覆盖',true))return true;
+      return null;
+    },1200,150).then(function(hasDlg){
+      if(hasDlg){var pick=skBtn('保留手动标记',true)||skBtn('按图纸覆盖',true);skClick(pick);}
+      return skWait(function(){
+        var err=skFindDxfErr();if(err)return {err:err};
+        if(!skBtn('导入并替换',true))return {ok:true};
+        return null;
+      },90000,280);
+    });
+  }).then(function(r){
+    if(!r)throw new Error('DXF 导入超时：解析可能仍在进行，请稍后在 3D 空间骨架查看结果');
+    if(r.err)throw new Error(r.err);
+    return skSleep(350).then(function(){return skCloseLinkModal(2500);});
+  }).then(function(){
+    prog('saving',85,'正在保存骨架项目…');
+    return skSaveAndFetch();
+  }).then(function(info){
+    return {data:{project_id:info.id,name:info.name,walls:info.walls,openings:info.openings,rooms:info.rooms,viewpoints:info.viewpoints}};
+  });
+}
+function skRunCameras(job,prog){
+  var targetId=String(job.skeleton_project_id||'').trim();
+  var mode=job.mode==='replace'?'replace':'append';
+  return skEnsureEditor(targetId).then(function(st){
+    if(!st.ok)throw new Error(st.error);
+    var id=skLast();
+    if(!id)throw new Error('当前骨架尚未保存：请先导入 DXF 或指定一个已保存的骨架项目');
+    prog('opening',20,'正在打开「机位管理」面板…');
+    return skCloseLinkModal(500);
+  }).then(function(){
+    return skOpenSection(['机位','机位管理'],function(){
+      return skBtn('一键生成全屋机位',true)||skBtn('正在识别户型空间',false)||skBtn('追加生成',false)||skBtn('覆盖原有',false)||skFindCameraNotice();
+    });
+  }).then(function(ok){
+    if(!ok)throw new Error('未能打开「机位管理」面板，请确认当前在 3D 空间骨架编辑器页面');
+    var b=skBtn('一键生成全屋机位',true);
+    if(!b){
+      if(skBtn('正在识别户型空间',false))throw new Error('当前正在进行机位识别，请稍后再试');
+      throw new Error('未找到「一键生成全屋机位」按钮（可能当前权益或页面状态不支持）');
+    }
+    if(b.disabled)throw new Error('「一键生成全屋机位」当前不可用，请稍后重试');
+    prog('generating',40,'正在一键识别户型并生成全屋机位…');
+    skClick(b);
+    return skWait(function(){
+      if(skBtn('追加生成',false)||skBtn('覆盖原有',false))return true;
+      if(skBtn('正在识别户型空间',false))return true;
+      return null;
+    },2500,150).then(function(){
+      var ap=skBtn('追加生成',false),rp=skBtn('覆盖原有',false);
+      if(ap||rp){
+        var pick=(mode==='replace'&&rp)?rp:(ap||rp);
+        prog('generating',50,mode==='replace'?'正在覆盖生成全屋机位…':'正在追加生成全屋机位…');
+        skClick(pick);
+      }
+      return skSleep(350).then(function(){
+        return skWait(function(){
+          var n=skFindCameraNotice();if(n)return n;
+          return null;
+        },32000,250);
+      });
+    });
+  }).then(function(n){
+    if(!n)throw new Error('一键生成全屋机位超时：请稍后在「机位管理」查看结果');
+    if(n.tone==='error'||n.text.indexOf('已识别')<0)throw new Error(n.text||'一键生成全屋机位失败');
+    var spaces=0,vps=0;
+    var m=/已识别\\s*(\\d+)\\s*个空间[，,]?\\s*成功生成\\s*(\\d+)\\s*个机位/.exec(n.text);
+    if(m){spaces=parseInt(m[1],10)||0;vps=parseInt(m[2],10)||0;}
+    prog('saving',88,'机位已生成，正在保存骨架…');
+    return skSaveAndFetch().then(function(info){
+      return {data:{project_id:info.id,name:info.name,space_count:spaces,viewpoint_count:vps,total_viewpoints:info.viewpoints,message:n.text,mode:mode}};
+    });
+  });
+}
+function skRunSuite(job,prog){
+  var targetId=String(job.skeleton_project_id||'').trim();
+  var projName='';
+  return skEnsureEditor(targetId).then(function(st){
+    if(!st.ok)throw new Error(st.error);
+    var id=skLast();
+    if(!id)throw new Error('当前骨架尚未保存：请先导入 DXF / 保存骨架，或指定已有骨架项目');
+    return skFetchProject(id).then(function(p){
+      var sd=p.skeletonData||{};var vps=Array.isArray(p.viewpoints)?p.viewpoints:[];
+      projName=p.name||'';
+      if(!(Array.isArray(sd.walls)&&sd.walls.length))throw new Error('当前骨架还没有墙体：请先导入 DXF 户型');
+      if(!vps.length)throw new Error('当前骨架还没有机位：请先调用 generate_all_cameras 一键生成全屋机位，再生成全屋成套方案');
+      return {id:id,vps:vps.length};
+    });
+  }).then(function(info){
+    prog('opening',15,'正在打开「生成」面板…');
+    return skCloseLinkModal(400).then(function(){return info;});
+  }).then(function(info){
+    return skWait(function(){var cv=document.querySelector('canvas');return cv?true:null;},8000,250).then(function(){return skSleep(1200);}).then(function(){return info;});
+  }).then(function(info){
+    return skOpenSection(['生成'],function(){return skFindSuiteButton()||skFindPhaseText();}).then(function(ok){
+      if(!ok)throw new Error('未能打开「生成」面板，请确认当前在 3D 空间骨架编辑器页面');
+      return info;
+    });
+  }).then(function(info){
+    var ph0=skFindPhaseText();
+    if(ph0&&ph0.busy)throw new Error('当前已有生成任务在进行中（'+ph0.label+'），请等待完成后再试');
+    var selAll=skBtn('全选',true);
+    if(selAll&&skVisible(selAll))skClick(selAll);
+    return skSleep(250).then(function(){
+      var btn=skFindSuiteButton();
+      if(!btn)throw new Error('未找到「生成全屋成套方案」按钮（可能当前页面状态或权益不支持）');
+      if(btn.disabled){
+        var t=skBodyText();
+        if(t.indexOf('当前权益单批最多')>=0)throw new Error('已选机位超过当前权益单批上限，请减少勾选数量后再试');
+        throw new Error('「生成全屋成套方案」按钮当前不可用（可能未勾选机位或正在生成中）');
+      }
+      prog('submitting',35,'正在提交生成全屋成套方案…');
+      try{
+        var bt=skNorm(btn.textContent);
+        var mm=/[（(](\\d+)\\s*个空间/.exec(bt)||/生成选中\\s*(\\d+)/.exec(bt);
+        if(mm){var cc=parseInt(mm[1],10);if(cc>0)info.vps=cc;}
+      }catch(e0){}
+      skClick(btn);
+      var start=Date.now();var sawBusy=false;
+      return new Promise(function(resolve,reject){
+        function tick(){
+          var ph=skFindPhaseText();
+          if(ph){
+            if(ph.phase==='failed'){
+              var em=skFindGenErr();
+              reject(new Error(em||'生成全屋成套方案失败，请查看骨架编辑器的生成面板提示'));return;
+            }
+            if(ph.phase==='polling'||ph.phase==='done'||ph.phase==='partial'){
+              resolve({phase:ph.phase,label:ph.label,count:info.vps,info:info});return;
+            }
+            sawBusy=true;
+            prog('generating',60,ph.label);
+          }else{
+            var err=skFindGenErr();
+            if(err){reject(new Error(err));return;}
+          }
+          if(Date.now()-start>38000){
+            resolve({phase:sawBusy?'submitting':'submitted',label:sawBusy?'正在提交/生成中…':'已提交',count:info.vps,info:info,late:true});return;
+          }
+          setTimeout(tick,300);
+        }
+        setTimeout(tick,500);
+      });
+    });
+  }).then(function(r){
+    return {data:{project_id:r.info.id,name:projName,phase:r.phase,phase_label:r.label,count:r.count}};
+  });
+}
 function poll(id,prog,pts){
   var started=Date.now();var last=-1;
   return new Promise(function(resolve,reject){
@@ -575,6 +980,32 @@ function run(job,att){
       }).then(function(res){resolve({data:res});},function(e5){try{if(win&&!win.closed)win.close();}catch(e6){}reject(e5);});
       return;
     }
+    /* 3D 空间骨架：列出骨架项目 */
+    if(kind==='skeleton_list'){
+      api('/api/skeleton/projects',{}).then(function(r){
+        var ps=(r&&r.data&&Array.isArray(r.data.projects))?r.data.projects:[];
+        resolve({data:{total:ps.length,projects:ps.map(function(p){
+          var sd=p.skeletonData||{};var vp=Array.isArray(p.viewpoints)?p.viewpoints:[];
+          return {id:p.id,name:p.name||'',updated_at:p.updatedAt||'',linked_project_id:p.linkedProjectId||null,linked_project_name:p.linkedProjectName||'',walls:Array.isArray(sd.walls)?sd.walls.length:(Number(p.wallCount)||0),openings:Array.isArray(sd.openings)?sd.openings.length:0,rooms:Array.isArray(sd.rooms)?sd.rooms.length:0,viewpoints:vp.length||(Number(p.viewpointCount)||0)};
+        })}});
+      },function(e){reject(e);});
+      return;
+    }
+    /* 3D 空间骨架：DXF 导入（空白户型框架 / 方案户型框架） */
+    if(kind==='skeleton_dxf_import'){
+      skRunImport(job,prog).then(function(res){resolve(res);},function(e){reject(e);});
+      return;
+    }
+    /* 3D 空间骨架：一键生成全屋机位 */
+    if(kind==='skeleton_cameras'){
+      skRunCameras(job,prog).then(function(res){resolve(res);},function(e){reject(e);});
+      return;
+    }
+    /* 3D 空间骨架：生成全屋成套方案 */
+    if(kind==='skeleton_suite'){
+      skRunSuite(job,prog).then(function(res){resolve(res);},function(e){reject(e);});
+      return;
+    }
     var sceneId=String(job.scene_id||'').trim();
     var imgRaw=String(job.image_base64||'').trim();
     var extraPrompt=job.prompt?String(job.prompt).trim():'';
@@ -644,7 +1075,7 @@ function handleJob(job){
   var key=jid+'@'+att;
   if(seen[key])return;
   seen[key]=1;
-  if(running){post({type:'error',jobId:jid,attempt:att,message:'上一条出图任务还在进行中，请等它完成后再试'});return;}
+  if(running){post({type:'error',jobId:jid,attempt:att,message:'上一条任务还在进行中，请等它完成后再试'});return;}
   running=true;
   run(job,att).then(function(res){running=false;var o={type:'done',jobId:jid,attempt:att};for(var k in res)o[k]=res[k];post(o);},function(e){running=false;post({type:'error',jobId:jid,attempt:att,code:(e&&e.code)||'FAIL',message:errMsg(e)});});
 }
