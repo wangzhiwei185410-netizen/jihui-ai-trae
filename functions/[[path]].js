@@ -1051,10 +1051,22 @@ function run(job,att){
     if(kind==='skeleton_list'){
       api('/api/skeleton/projects',{}).then(function(r){
         var ps=(r&&r.data&&Array.isArray(r.data.projects))?r.data.projects:[];
-        resolve({data:{total:ps.length,projects:ps.map(function(p){
+        function fallback(p){
           var sd=p.skeletonData||{};var vp=Array.isArray(p.viewpoints)?p.viewpoints:[];
           return {id:p.id,name:p.name||'',updated_at:p.updatedAt||'',linked_project_id:p.linkedProjectId||null,linked_project_name:p.linkedProjectName||'',walls:Array.isArray(sd.walls)?sd.walls.length:(Number(p.wallCount)||0),openings:Array.isArray(sd.openings)?sd.openings.length:0,rooms:Array.isArray(sd.rooms)?sd.rooms.length:0,viewpoints:vp.length||(Number(p.viewpointCount)||0)};
-        })}});
+        }
+        // 列表接口只回摘要（不含 skeletonData/墙门窗数量），逐项取详情拿到真实墙体/门窗/机位数（并行；失败回退列表字段）
+        Promise.all(ps.map(function(p){
+          return api('/api/skeleton/projects/'+encodeURIComponent(p.id),{}).then(function(dr){
+            var d=(dr&&dr.data&&dr.data.project)||null;
+            if(!d)return fallback(p);
+            var sd=d.skeletonData||p.skeletonData||{};
+            var vp=Array.isArray(d.viewpoints)?d.viewpoints:(Array.isArray(p.viewpoints)?p.viewpoints:[]);
+            return {id:p.id,name:p.name||d.name||'',updated_at:d.updatedAt||p.updatedAt||'',linked_project_id:p.linkedProjectId||null,linked_project_name:p.linkedProjectName||'',walls:Array.isArray(sd.walls)?sd.walls.length:(Number(p.wallCount)||0),openings:Array.isArray(sd.openings)?sd.openings.length:0,rooms:Array.isArray(sd.rooms)?sd.rooms.length:0,viewpoints:vp.length||(Number(p.viewpointCount)||0)};
+          },function(){return fallback(p);});
+        })).then(function(list){
+          resolve({data:{total:list.length,projects:list}});
+        },function(e){reject(e);});
       },function(e){reject(e);});
       return;
     }
